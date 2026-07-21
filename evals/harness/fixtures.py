@@ -1,3 +1,6 @@
+# Copyright DB InfraGO AG and contributors
+# SPDX-License-Identifier: MIT
+
 """Synthetic seed data + identifiers for in-process fake Polarion. Every
 string invented (no production data in eval logs) but *structure* mirror
 MCP_Test_Project. Eval cases import these ids; ``fake_polarion`` serve

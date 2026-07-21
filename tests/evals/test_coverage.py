@@ -1,3 +1,6 @@
+# Copyright DB InfraGO AG and contributors
+# SPDX-License-Identifier: MIT
+
 """Tool-coverage gate: every registered MCP tool exercised by at least one
 eval case (declared via case ``covers``) or explicitly deferred with reason.
 New tool without eval case fail CI unless listed in ``DEFERRED``.

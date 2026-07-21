@@ -1,3 +1,6 @@
+# Copyright DB InfraGO AG and contributors
+# SPDX-License-Identifier: MIT
+
 """``utils/html.py`` — HTML ↔ Markdown conversion edge cases."""
 
 from __future__ import annotations

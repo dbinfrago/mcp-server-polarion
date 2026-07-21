@@ -1,3 +1,6 @@
+# Copyright DB InfraGO AG and contributors
+# SPDX-License-Identifier: MIT
+
 """Core cross-cutting helpers for ``tools`` (not public API): client lookup,
 string coercion, path encoding, option-list formatting, lucene-id guarding.
 """

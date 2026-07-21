@@ -1,3 +1,6 @@
+# Copyright DB InfraGO AG and contributors
+# SPDX-License-Identifier: MIT
+
 """Test run tools — list parsing/param forwarding, bulk create payloads and
 guards, error mapping, field bounds.
 """

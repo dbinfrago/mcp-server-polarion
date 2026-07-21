@@ -1,3 +1,6 @@
+# Copyright DB InfraGO AG and contributors
+# SPDX-License-Identifier: MIT
+
 """Cross-tool invariant: every read tool URL-encodes each path segment."""
 
 from __future__ import annotations

@@ -1,3 +1,6 @@
+# Copyright DB InfraGO AG and contributors
+# SPDX-License-Identifier: MIT
+
 """Test run models — summaries, create/update specs, write results."""
 
 from __future__ import annotations

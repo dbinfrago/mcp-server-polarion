@@ -1,3 +1,6 @@
+# Copyright DB InfraGO AG and contributors
+# SPDX-License-Identifier: MIT
+
 """Entry point — ``python -m polarion_mcp``."""
 
 from __future__ import annotations

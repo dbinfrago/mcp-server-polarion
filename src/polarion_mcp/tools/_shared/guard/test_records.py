@@ -1,3 +1,6 @@
+# Copyright DB InfraGO AG and contributors
+# SPDX-License-Identifier: MIT
+
 """Test-record write guards: ``result`` enum, defect-target existence.
 Server 201s both silently when wrong (verbatim bogus result stored;
 dangling defect id stored, WI type unchecked) -- live-verified.

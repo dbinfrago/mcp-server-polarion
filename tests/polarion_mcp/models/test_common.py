@@ -1,3 +1,6 @@
+# Copyright DB InfraGO AG and contributors
+# SPDX-License-Identifier: MIT
+
 """Shared model tests (``polarion_mcp.models.common``)."""
 
 from __future__ import annotations

@@ -1,3 +1,6 @@
+# Copyright DB InfraGO AG and contributors
+# SPDX-License-Identifier: MIT
+
 """Orchestration case-definition invariants: ``ordered_trajectory`` check,
 ``min_pass_rate == 0.8``, documented intent, auto-derived covers, well-formed
 step DSL (each step name a tool; every ``observed_in`` reference a tool that

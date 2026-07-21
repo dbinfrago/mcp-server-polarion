@@ -1,3 +1,6 @@
+# Copyright DB InfraGO AG and contributors
+# SPDX-License-Identifier: MIT
+
 """Attachment-ref guard core: scheme extraction, create-time reject,
 update-time id-set verify, live id fetch.
 """

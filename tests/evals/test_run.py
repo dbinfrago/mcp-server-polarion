@@ -1,3 +1,6 @@
+# Copyright DB InfraGO AG and contributors
+# SPDX-License-Identifier: MIT
+
 """Gate-orchestration tests with ``run_case`` stubbed: pass-rate aggregation,
 fail-closed crashed runs, git-sha resolution, unknown-case exit code.
 """

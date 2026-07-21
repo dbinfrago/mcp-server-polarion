@@ -1,3 +1,6 @@
+# Copyright DB InfraGO AG and contributors
+# SPDX-License-Identifier: MIT
+
 """Work item link model tests (``polarion_mcp.models.links``)."""
 
 from __future__ import annotations

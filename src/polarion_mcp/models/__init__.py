@@ -1,3 +1,6 @@
+# Copyright DB InfraGO AG and contributors
+# SPDX-License-Identifier: MIT
+
 """Pydantic models for MCP tool I/O, grouped by domain, re-exported here as
 single import surface. Class docstrings + ``Field(description=...)`` ship in
 JSON Schema — omit description when name + type say everything.

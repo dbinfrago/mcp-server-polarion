@@ -1,3 +1,6 @@
+# Copyright DB InfraGO AG and contributors
+# SPDX-License-Identifier: MIT
+
 """Test run model tests (``polarion_mcp.models.test_runs``)."""
 
 from __future__ import annotations

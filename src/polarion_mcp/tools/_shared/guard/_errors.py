@@ -1,3 +1,6 @@
+# Copyright DB InfraGO AG and contributors
+# SPDX-License-Identifier: MIT
+
 """Fail-closed write blocks: guard that cannot validate raise instead of
 letting write through (unknown ids/keys persist as silent ghosts).
 """

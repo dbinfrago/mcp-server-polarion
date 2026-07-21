@@ -1,3 +1,6 @@
+# Copyright DB InfraGO AG and contributors
+# SPDX-License-Identifier: MIT
+
 """Eval deploy gate (wired into ``publish.yml``): run every case N times,
 exit non-zero below ``min_pass_rate`` (1.0 triggers/safety, 0.8
 efficiency/orchestration).

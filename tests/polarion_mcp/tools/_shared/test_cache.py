@@ -1,3 +1,6 @@
+# Copyright DB InfraGO AG and contributors
+# SPDX-License-Identifier: MIT
+
 """``TTLCache`` + typed wrapper tests; expiry driven by patching
 module-level ``_now`` clock seam.
 """

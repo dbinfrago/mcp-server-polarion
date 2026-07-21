@@ -10,13 +10,12 @@
 Run the full gate below before calling work complete.
 
 ```bash
-uv run --no-sync ruff format --check .
-uv run --no-sync ruff check .
-uv run --no-sync mypy
+uvx prek run -a
 uv run --no-sync pytest
 ```
 
-`ruff` covers formatting and linting; `mypy` runs strict type checks.
+`uvx prek run -a` covers formatting, linting, license headers, secret
+scanning, and `ty` type checks (over `src`).
 
 ## Key Conventions
 

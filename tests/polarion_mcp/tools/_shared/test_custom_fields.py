@@ -1,3 +1,6 @@
+# Copyright DB InfraGO AG and contributors
+# SPDX-License-Identifier: MIT
+
 """Custom-field policy worth pinning beyond transitive per-tool coverage —
 `extract_custom_fields` / `merge_custom_fields` allowlist semantics.
 """

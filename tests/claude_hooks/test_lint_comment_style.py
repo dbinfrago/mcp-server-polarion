@@ -1,3 +1,6 @@
+# Copyright DB InfraGO AG and contributors
+# SPDX-License-Identifier: MIT
+
 """`lint_comment_style` hook tests, loaded by path via importlib (script live
 outside any package). Helpers tested directly; ``main()`` driven via stdin.
 """

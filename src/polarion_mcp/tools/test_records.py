@@ -1,3 +1,6 @@
+# Copyright DB InfraGO AG and contributors
+# SPDX-License-Identifier: MIT
+
 """Test record tools — list, get, create, and update execution records of a test run."""
 
 from __future__ import annotations
@@ -44,6 +47,7 @@ from polarion_mcp.tools._shared.pagination import (
     make_page,
 )
 from polarion_mcp.tools._shared.parse import (
+    as_dict,
     extract_created_full_ids,
     parse_included_user_name_map,
     parse_test_record_detail,
@@ -478,9 +482,7 @@ async def get_test_record(
     except PolarionError as exc:
         raise RuntimeError(f"Failed to get test record: {exc.message}") from exc
 
-    data = response.get("data", {})
-    if not isinstance(data, dict):
-        data = {}
+    data = as_dict(response.get("data"))
 
     return parse_test_record_detail(
         data,

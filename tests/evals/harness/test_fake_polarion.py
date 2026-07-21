@@ -1,3 +1,6 @@
+# Copyright DB InfraGO AG and contributors
+# SPDX-License-Identifier: MIT
+
 """Fake-Polarion tests: ``_dispatch`` is a pure request router, driven with
 hand-built requests (no respx). Pin routing table and mutation log.
 """

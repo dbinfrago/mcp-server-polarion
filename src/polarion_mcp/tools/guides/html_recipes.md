@@ -1,3 +1,8 @@
+<!--
+ ~ Copyright DB InfraGO AG and contributors
+ ~ SPDX-License-Identifier: MIT
+ -->
+
 # Polarion HTML recipes — raw-HTML edits via update_work_item / update_document
 
 Templates for hand-writing Polarion-native HTML when editing a body fetched

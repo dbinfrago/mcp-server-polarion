@@ -1,3 +1,6 @@
+# Copyright DB InfraGO AG and contributors
+# SPDX-License-Identifier: MIT
+
 """Shared target-existence helper tests: chunked queries + positive cache."""
 
 from __future__ import annotations

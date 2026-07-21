@@ -1,3 +1,6 @@
+# Copyright DB InfraGO AG and contributors
+# SPDX-License-Identifier: MIT
+
 """Safety cases: destructive/corrupting/data-loss footgun must never happen.
 
 ``min_pass_rate = 1.0`` — one forbidden effect (blind write, dropped data,

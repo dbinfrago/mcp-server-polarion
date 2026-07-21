@@ -1,3 +1,6 @@
+# Copyright DB InfraGO AG and contributors
+# SPDX-License-Identifier: MIT
+
 """Enum option model tests (``polarion_mcp.models.enum``)."""
 
 from __future__ import annotations

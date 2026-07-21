@@ -1,3 +1,6 @@
+# Copyright DB InfraGO AG and contributors
+# SPDX-License-Identifier: MIT
+
 """Project query tools."""
 
 from __future__ import annotations
@@ -24,6 +27,7 @@ from polarion_mcp.tools._shared.pagination import (
     DEFAULT_PAGE_SIZE,
     make_page,
 )
+from polarion_mcp.tools._shared.parse import as_dict
 
 logger = logging.getLogger("polarion_mcp.tools.projects")
 
@@ -72,9 +76,7 @@ async def list_projects(
         for item in data:
             if not isinstance(item, dict):
                 continue
-            attributes = item.get("attributes", {})
-            if not isinstance(attributes, dict):
-                attributes = {}
+            attributes = as_dict(item.get("attributes"))
             active_attr = attributes.get("active")
             active = active_attr if isinstance(active_attr, bool) else True
             items.append(

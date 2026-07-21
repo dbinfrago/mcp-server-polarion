@@ -1,3 +1,6 @@
+# Copyright DB InfraGO AG and contributors
+# SPDX-License-Identifier: MIT
+
 """Pure trajectory checks: f(trajectory) -> (passed, reason); no LLM, no I/O,
 deterministic. Scope = LLM-behavioural rules unreachable by server-side guards.
 """

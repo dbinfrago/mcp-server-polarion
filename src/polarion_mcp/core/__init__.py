@@ -1,3 +1,6 @@
+# Copyright DB InfraGO AG and contributors
+# SPDX-License-Identifier: MIT
+
 """Infrastructure layer — client, config, exceptions, logging."""
 
 from __future__ import annotations

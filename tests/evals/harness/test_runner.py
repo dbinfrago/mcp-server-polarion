@@ -1,3 +1,6 @@
+# Copyright DB InfraGO AG and contributors
+# SPDX-License-Identifier: MIT
+
 """Runner tests: text extractor, runaway-agent ``_CycleGuard``, hermetic env
 pinning. End-to-end ``run_case`` (real agent + LLM) out of scope.
 """

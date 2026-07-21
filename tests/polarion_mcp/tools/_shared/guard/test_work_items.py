@@ -1,3 +1,6 @@
+# Copyright DB InfraGO AG and contributors
+# SPDX-License-Identifier: MIT
+
 """Work-item guard: enum args, custom-field keys/values, bulk id/type resolution."""
 
 from __future__ import annotations

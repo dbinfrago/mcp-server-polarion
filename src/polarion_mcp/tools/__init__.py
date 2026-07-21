@@ -1,3 +1,6 @@
+# Copyright DB InfraGO AG and contributors
+# SPDX-License-Identifier: MIT
+
 """MCP tool definitions — domain-grouped tools for Polarion ALM.
 
 Import of each module register its ``@mcp.tool``s as side effect.

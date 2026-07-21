@@ -1,3 +1,6 @@
+# Copyright DB InfraGO AG and contributors
+# SPDX-License-Identifier: MIT
+
 """Enum option fetch: parse path, fail-closed on Polarion error (write
 blocked, not skipped).
 """

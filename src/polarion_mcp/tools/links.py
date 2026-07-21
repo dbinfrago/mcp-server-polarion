@@ -1,3 +1,6 @@
+# Copyright DB InfraGO AG and contributors
+# SPDX-License-Identifier: MIT
+
 """Work item link tools — list, create, delete, and update links."""
 
 from __future__ import annotations
@@ -46,6 +49,7 @@ from polarion_mcp.tools._shared.pagination import (
     make_page,
 )
 from polarion_mcp.tools._shared.parse import (
+    as_dict,
     extract_created_full_ids,
     extract_relationship_id,
     extract_short_id,
@@ -179,17 +183,13 @@ def _parse_work_item_links(
     for item in data:
         if not isinstance(item, dict):
             continue
-        attributes = item.get("attributes", {})
-        if not isinstance(attributes, dict):
-            attributes = {}
+        attributes = as_dict(item.get("attributes"))
 
         role = safe_str(attributes.get("role", ""))
         suspect = bool(attributes.get("suspect", False))
 
         # Derive target via relationships, never parse 5-segment id.
-        relationships = item.get("relationships", {})
-        if not isinstance(relationships, dict):
-            relationships = {}
+        relationships = as_dict(item.get("relationships"))
         work_item_full_id = extract_relationship_id(relationships, "workItem")
         work_item_id = extract_short_id(work_item_full_id)
         if not work_item_id:
@@ -206,11 +206,10 @@ def _parse_work_item_links(
             title = safe_str(work_item_attrs.get("title", ""))
             work_item_type = safe_str(work_item_attrs.get("type", ""))
             work_item_status = safe_str(work_item_attrs.get("status", ""))
-        work_item_rels = work_item.get("relationships", {})
-        if isinstance(work_item_rels, dict):
-            space_id, document_name = split_module_id(
-                extract_relationship_id(work_item_rels, "module")
-            )
+        work_item_rels = as_dict(work_item.get("relationships"))
+        space_id, document_name = split_module_id(
+            extract_relationship_id(work_item_rels, "module")
+        )
 
         items.append(
             WorkItemLink(

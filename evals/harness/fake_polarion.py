@@ -1,3 +1,6 @@
+# Copyright DB InfraGO AG and contributors
+# SPDX-License-Identifier: MIT
+
 """In-process fake Polarion: real project *structure*, synthetic *content* (no
 production data in eval logs). One catch-all respx route on Polarion host;
 other hosts (LLM provider) fall through (``assert_all_mocked=False``).

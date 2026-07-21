@@ -1,3 +1,6 @@
+# Copyright DB InfraGO AG and contributors
+# SPDX-License-Identifier: MIT
+
 """Trigger cases: neutral request must route to correct tool.
 
 ``min_pass_rate = 1.0`` — mis-trigger block deploy. Each prompt admit one

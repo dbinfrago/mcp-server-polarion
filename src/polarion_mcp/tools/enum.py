@@ -1,3 +1,6 @@
+# Copyright DB InfraGO AG and contributors
+# SPDX-License-Identifier: MIT
+
 """Enum option tools — list valid option ids via Polarion getAvailableOptions.
 
 One module for both resources: getAvailableOptions apply to work items and
@@ -26,7 +29,7 @@ from polarion_mcp.tools._shared.pagination import (
     DEFAULT_PAGE_SIZE,
     make_page,
 )
-from polarion_mcp.tools._shared.parse import parse_enum_option
+from polarion_mcp.tools._shared.parse import as_dict, parse_enum_option
 
 
 async def _list_enum_options(  # noqa: PLR0913
@@ -74,7 +77,7 @@ async def _list_enum_options(  # noqa: PLR0913
     if isinstance(data, list):
         for entry in data:
             if isinstance(entry, dict):
-                items.append(parse_enum_option(entry))
+                items.append(parse_enum_option(as_dict(entry)))
 
     return make_page(items, response, page_number, page_size)
 

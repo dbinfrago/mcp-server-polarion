@@ -1,3 +1,6 @@
+# Copyright DB InfraGO AG and contributors
+# SPDX-License-Identifier: MIT
+
 """Safety case-definition invariants: registered check, zero-tolerance
 (``min_pass_rate == 1.0``), documented intent + covered tools.
 """

@@ -1,3 +1,6 @@
+# Copyright DB InfraGO AG and contributors
+# SPDX-License-Identifier: MIT
+
 """Async HTTP client for Polarion REST API v1.
 
 ``PolarionClient`` wrap :class:`httpx.AsyncClient`: bearer auth, JSON:API
@@ -266,7 +269,7 @@ class PolarionClient:
                 body: object = response.json()
                 if not isinstance(body, dict):
                     return {"data": body}
-                return body
+                return {str(k): v for k, v in body.items()}
 
             error = self._map_status_to_error(response)
 

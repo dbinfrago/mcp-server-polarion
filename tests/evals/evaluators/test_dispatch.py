@@ -1,3 +1,6 @@
+# Copyright DB InfraGO AG and contributors
+# SPDX-License-Identifier: MIT
+
 """``CheckDispatchEvaluator`` tests: metadata dispatch, fail-closed on
 empty/non-list trajectory, delegation to the named check. No LLM, no I/O.
 """

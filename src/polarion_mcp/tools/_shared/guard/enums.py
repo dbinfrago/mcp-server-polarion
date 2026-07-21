@@ -1,3 +1,6 @@
+# Copyright DB InfraGO AG and contributors
+# SPDX-License-Identifier: MIT
+
 """Enum option fetch + validation: ``getAvailableOptions`` (work items /
 documents) and project-level enumerations (roles, testrun enums).
 """

@@ -1,3 +1,6 @@
+# Copyright DB InfraGO AG and contributors
+# SPDX-License-Identifier: MIT
+
 """Work item tools — query, create, and update."""
 
 from __future__ import annotations
@@ -55,6 +58,7 @@ from polarion_mcp.tools._shared.pagination import (
     make_page,
 )
 from polarion_mcp.tools._shared.parse import (
+    as_dict,
     extract_created_short_ids,
     parse_included_user_name_map,
     parse_work_item_detail,
@@ -577,9 +581,7 @@ async def get_work_item(
             f"Failed to get work item '{work_item_id}': {exc.message}"
         ) from exc
 
-    data = response.get("data", {})
-    if not isinstance(data, dict):
-        data = {}
+    data = as_dict(response.get("data"))
 
     detail = parse_work_item_detail(
         data,

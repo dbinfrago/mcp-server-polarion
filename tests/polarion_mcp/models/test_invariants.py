@@ -1,3 +1,6 @@
+# Copyright DB InfraGO AG and contributors
+# SPDX-License-Identifier: MIT
+
 """Cross-model invariants spanning ``polarion_mcp.models`` submodules."""
 
 from __future__ import annotations

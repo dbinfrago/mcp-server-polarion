@@ -1,3 +1,6 @@
+# Copyright DB InfraGO AG and contributors
+# SPDX-License-Identifier: MIT
+
 """REST-SQL ``query`` builders (not public API). No bind parameters — ids
 escaped inline by doubling ``'``. ``SELECT`` over ``workitem`` always yield
 work-item resources (column list ignored); caller pair with

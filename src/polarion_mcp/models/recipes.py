@@ -1,3 +1,6 @@
+# Copyright DB InfraGO AG and contributors
+# SPDX-License-Identifier: MIT
+
 """Recipe gallery models served by the static guide tools."""
 
 from __future__ import annotations

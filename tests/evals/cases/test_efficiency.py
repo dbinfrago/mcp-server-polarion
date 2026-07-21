@@ -1,3 +1,6 @@
+# Copyright DB InfraGO AG and contributors
+# SPDX-License-Identifier: MIT
+
 """Efficiency case-definition invariants: registered check,
 ``min_pass_rate == 0.8``, documented intent + covered tools.
 """

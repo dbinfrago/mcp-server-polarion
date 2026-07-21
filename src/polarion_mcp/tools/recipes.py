@@ -1,3 +1,6 @@
+# Copyright DB InfraGO AG and contributors
+# SPDX-License-Identifier: MIT
+
 """Static recipe tools — copy-paste SQL queries and Polarion HTML templates
 served from ``tools/guides/``.
 """

@@ -1,3 +1,6 @@
+# Copyright DB InfraGO AG and contributors
+# SPDX-License-Identifier: MIT
+
 """``PolarionClient`` tests via ``respx``; ``write_delay=0`` avoids sleeping."""
 
 from __future__ import annotations

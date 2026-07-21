@@ -1,3 +1,6 @@
+# Copyright DB InfraGO AG and contributors
+# SPDX-License-Identifier: MIT
+
 """Pure utility functions — HTML conversion and sanitization."""
 
 from __future__ import annotations

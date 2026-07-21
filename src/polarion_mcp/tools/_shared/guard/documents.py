@@ -1,3 +1,6 @@
+# Copyright DB InfraGO AG and contributors
+# SPDX-License-Identifier: MIT
+
 """Document write guards: enum args and custom-field keys/values."""
 
 from __future__ import annotations

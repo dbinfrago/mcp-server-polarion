@@ -1,3 +1,6 @@
+# Copyright DB InfraGO AG and contributors
+# SPDX-License-Identifier: MIT
+
 """REST-SQL builder tests pinning the ``'``-doubling escape (the only thing
 between a malicious id and an injected clause) and the query shape.
 """

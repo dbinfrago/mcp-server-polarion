@@ -1,3 +1,6 @@
+# Copyright DB InfraGO AG and contributors
+# SPDX-License-Identifier: MIT
+
 """Work-item target existence shared by write guards (link targets,
 test-record defects): chunked ``id:(...)`` queries + confirmed-positive
 cache. Polarion never validate relationship targets -- nonexistent id

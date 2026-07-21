@@ -1,3 +1,6 @@
+# Copyright DB InfraGO AG and contributors
+# SPDX-License-Identifier: MIT
+
 """JSON:API parsers worth pinning beyond transitive per-tool coverage —
 relationship/id extraction edge cases, raw-HTML passthrough, comment
 text-format branches, phantom-editor skip.

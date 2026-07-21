@@ -1,3 +1,6 @@
+# Copyright DB InfraGO AG and contributors
+# SPDX-License-Identifier: MIT
+
 """Generic check dispatcher: route ``Case.metadata["check"]`` to matching pure
 check in ``checks.py``. One evaluator serve every category — categories =
 property of cases, not evaluators.

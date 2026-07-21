@@ -1,4 +1,7 @@
 # Copyright DB InfraGO AG and contributors
+# SPDX-License-Identifier: MIT
+
+# Copyright DB InfraGO AG and contributors
 # Copyright devemberx (original author of mcp-server-polarion)
 # SPDX-License-Identifier: MIT
 
@@ -50,8 +53,10 @@ dev = [
     "pytest-cov>=6.0",
     "diff-cover>=9.0",
     "respx>=0.22",
-    "mypy>=2.0",
+    "ty>=0.0.1a1",
     "ruff>=0.15",
+    "codespell>=2.4",
+    "prek>=0.2.0",
 ]
 evals = [
     "strands-agents[litellm]",
@@ -97,11 +102,11 @@ select = ["E", "W", "F", "I", "UP", "B", "SIM", "ANN", "PL", "C4", "PTH", "RUF",
 # Skill scripts: shell out to git, not shipped.
 ".claude/skills/*/scripts/**" = ["S603", "S607"]
 
-[tool.mypy]
-python_version = "3.13"
-strict = true
-warn_unreachable = true
-files = ["src/polarion_mcp"]
+[tool.ty.src]
+include = ["src/polarion_mcp"]
+
+[tool.ty.environment]
+python-version = "3.13"
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
@@ -122,4 +127,25 @@ exclude_lines = [
     # Statement-only Ellipsis stub; bare pattern matched "..." inside Field
     # description strings = whole tool bodies dropped from measurement (#212).
     '^\s*\.\.\.\s*$',
+]
+
+[tool.codespell]
+skip = [
+    "./.git",
+    "./.venv",
+    "./dist",
+    "./uv.lock",
+    "./.ruff_cache",
+    "./.pytest_cache",
+]
+# crossReference: Polarion HTML token. Others: deliberate typos in
+# tests that assert malformed keys/values are rejected.
+ignore-words-list = [
+    "crossReference",
+    "titel",
+    "descrition",
+    "descripion",
+    "resloved",
+    "revison",
+    "unparseable",
 ]

@@ -1,3 +1,6 @@
+# Copyright DB InfraGO AG and contributors
+# SPDX-License-Identifier: MIT
+
 """Enum option tool tests (work item + document)."""
 
 from __future__ import annotations

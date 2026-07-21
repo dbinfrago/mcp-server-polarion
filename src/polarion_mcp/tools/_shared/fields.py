@@ -1,3 +1,6 @@
+# Copyright DB InfraGO AG and contributors
+# SPDX-License-Identifier: MIT
+
 """Sparse-fieldset and bulk-write constants shared across tool modules."""
 
 from __future__ import annotations

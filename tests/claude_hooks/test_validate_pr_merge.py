@@ -1,3 +1,6 @@
+# Copyright DB InfraGO AG and contributors
+# SPDX-License-Identifier: MIT
+
 """`validate_pr_merge` hook tests, loaded by path via importlib (script live
 outside any package). Pure helpers only; `main()` left to e2e.
 """

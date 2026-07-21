@@ -1,3 +1,6 @@
+# Copyright DB InfraGO AG and contributors
+# SPDX-License-Identifier: MIT
+
 """Orchestration cases: multi-step task must walk correct ordered tool
 sequence + thread ids between steps.
 

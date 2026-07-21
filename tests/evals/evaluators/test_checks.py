@@ -1,3 +1,6 @@
+# Copyright DB InfraGO AG and contributors
+# SPDX-License-Identifier: MIT
+
 """Evaluator checks: every pure predicate vs clean + forbidden synthetic
 trajectories. No LLM, no respx.
 """

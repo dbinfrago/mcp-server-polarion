@@ -1,3 +1,8 @@
+<!--
+ ~ Copyright DB InfraGO AG and contributors
+ ~ SPDX-License-Identifier: MIT
+ -->
+
 # CLAUDE.md
 
 MCP server: AI read/write Polarion ALM. FastMCP 3.0, strict async, fully typed.

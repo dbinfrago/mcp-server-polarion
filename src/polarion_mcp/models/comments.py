@@ -1,3 +1,6 @@
+# Copyright DB InfraGO AG and contributors
+# SPDX-License-Identifier: MIT
+
 """Comment models — shared view, create specs, update results."""
 
 from __future__ import annotations

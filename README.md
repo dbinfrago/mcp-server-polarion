@@ -1,3 +1,8 @@
+<!--
+ ~ Copyright DB InfraGO AG and contributors
+ ~ SPDX-License-Identifier: MIT
+ -->
+
 <!-- mcp-name: io.github.dbinfrago/mcp-server-polarion -->
 
 <div align="center">

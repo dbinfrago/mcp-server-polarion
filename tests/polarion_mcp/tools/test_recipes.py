@@ -1,3 +1,6 @@
+# Copyright DB InfraGO AG and contributors
+# SPDX-License-Identifier: MIT
+
 """Static SQL and HTML recipe gallery tool tests."""
 
 from __future__ import annotations

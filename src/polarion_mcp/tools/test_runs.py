@@ -1,3 +1,6 @@
+# Copyright DB InfraGO AG and contributors
+# SPDX-License-Identifier: MIT
+
 """Test run tools — list, search, get, create, and update test runs in a project."""
 
 from __future__ import annotations
@@ -48,6 +51,7 @@ from polarion_mcp.tools._shared.pagination import (
     make_page,
 )
 from polarion_mcp.tools._shared.parse import (
+    as_dict,
     extract_created_short_ids,
     parse_included_user_name_map,
     parse_test_run_detail,
@@ -417,9 +421,7 @@ async def get_test_run(
             f"Failed to get test run '{test_run_id}': {exc.message}"
         ) from exc
 
-    data = response.get("data", {})
-    if not isinstance(data, dict):
-        data = {}
+    data = as_dict(response.get("data"))
 
     detail = parse_test_run_detail(
         data,

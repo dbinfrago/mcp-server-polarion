@@ -1,3 +1,6 @@
+# Copyright DB InfraGO AG and contributors
+# SPDX-License-Identifier: MIT
+
 """Efficiency cases: correct answer without waste — one bulk call, direct id
 lookup, no redundant reads, right query mechanism. ``min_pass_rate = 0.8`` —
 occasional waste tolerated, systematic waste block.

@@ -1,3 +1,6 @@
+# Copyright DB InfraGO AG and contributors
+# SPDX-License-Identifier: MIT
+
 """Attachment model tests (``polarion_mcp.models.attachments``)."""
 
 from __future__ import annotations

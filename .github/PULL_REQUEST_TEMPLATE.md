@@ -19,8 +19,8 @@
 <!-- Two bullets — these become the squash commit body
      (motivation, then change), each <= 120 chars. -->
 
-- 
-- 
+-
+-
 
 ## Testing
 

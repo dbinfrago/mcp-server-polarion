@@ -1,3 +1,6 @@
+# Copyright DB InfraGO AG and contributors
+# SPDX-License-Identifier: MIT
+
 """Test-record guard tests: result enum + cached defect existence."""
 
 from __future__ import annotations

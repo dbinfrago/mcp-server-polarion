@@ -1,3 +1,6 @@
+# Copyright DB InfraGO AG and contributors
+# SPDX-License-Identifier: MIT
+
 """Trigger case-definition invariants: every case names a registered check,
 stays zero-tolerance (``min_pass_rate == 1.0``), and documents intent + the
 tools it covers.

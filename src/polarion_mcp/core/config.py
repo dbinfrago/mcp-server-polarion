@@ -1,3 +1,6 @@
+# Copyright DB InfraGO AG and contributors
+# SPDX-License-Identifier: MIT
+
 """Polarion configuration from env vars; secrets never hardcoded."""
 
 from __future__ import annotations

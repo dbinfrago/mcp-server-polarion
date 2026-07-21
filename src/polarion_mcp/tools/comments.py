@@ -1,3 +1,6 @@
+# Copyright DB InfraGO AG and contributors
+# SPDX-License-Identifier: MIT
+
 """Comment tools — list comments, create + resolve them."""
 
 from __future__ import annotations

@@ -1,3 +1,6 @@
+# Copyright DB InfraGO AG and contributors
+# SPDX-License-Identifier: MIT
+
 """Bridge in-memory FastMCP server to Strands tools — Strands' native MCP
 client spawn separate process, out of respx reach. ``TrajectoryRecorder``
 capture each call's parsed result (checks need returns, not just args).

@@ -1,3 +1,6 @@
+# Copyright DB InfraGO AG and contributors
+# SPDX-License-Identifier: MIT
+
 """Mechanical style gate for LLM-facing tool text — walk every registered
 tool's description + full input schema (incl ``$defs`` spec models), enforce
 template bans + budgets so drift fail CI, not eval.

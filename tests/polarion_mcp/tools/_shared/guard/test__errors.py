@@ -1,3 +1,6 @@
+# Copyright DB InfraGO AG and contributors
+# SPDX-License-Identifier: MIT
+
 """Fail-closed write-block builders: returned exception type, guidance
 text, and the warning log emitted before blocking.
 """

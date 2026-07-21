@@ -1,3 +1,6 @@
+# Copyright DB InfraGO AG and contributors
+# SPDX-License-Identifier: MIT
+
 """FastMCP server instance and lifespan tests."""
 
 from __future__ import annotations

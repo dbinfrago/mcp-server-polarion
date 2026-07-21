@@ -1,3 +1,6 @@
+# Copyright DB InfraGO AG and contributors
+# SPDX-License-Identifier: MIT
+
 """Enum option model — valid option set from list_*_enum_options."""
 
 from __future__ import annotations

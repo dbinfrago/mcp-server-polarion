@@ -1,3 +1,6 @@
+# Copyright DB InfraGO AG and contributors
+# SPDX-License-Identifier: MIT
+
 """Cross-tool invariant: write tools advertise the expected MCP annotations."""
 
 from __future__ import annotations

@@ -1,3 +1,6 @@
+# Copyright DB InfraGO AG and contributors
+# SPDX-License-Identifier: MIT
+
 """JSON:API response -> Pydantic model parsers + relationship/id extractors.
 Read side only; description/text values pass through as raw HTML for
 unchanged round-trip.
@@ -31,6 +34,13 @@ from polarion_mcp.tools._shared.helpers import safe_float, safe_str
 from polarion_mcp.tools._shared.pagination import make_page
 
 
+def as_dict(value: object) -> dict[str, object]:
+    """Narrow an arbitrary JSON value to a str-keyed dict, else empty."""
+    if isinstance(value, dict):
+        return {str(k): v for k, v in value.items()}
+    return {}
+
+
 class WorkItemSummaryKwargs(TypedDict):
     """Kwargs shape from ``parse_work_item_summary_kwargs``."""
 
@@ -46,7 +56,7 @@ class WorkItemSummaryKwargs(TypedDict):
 
 
 def extract_relationship_id(
-    relationships: dict[str, object],
+    relationships: Mapping[str, object],
     rel_name: str,
 ) -> str:
     """Named relationship ``data.id``, or ``""`` if absent."""
@@ -59,7 +69,7 @@ def extract_relationship_id(
 
 
 def extract_relationship_ids(
-    relationships: dict[str, object],
+    relationships: Mapping[str, object],
     rel_name: str,
 ) -> list[str]:
     """To-many relationship ``data[].id`` list (declaration order)."""
@@ -173,7 +183,7 @@ def parse_included_work_item_map(
     if isinstance(included, list):
         for inc in included:
             if isinstance(inc, dict) and inc.get("type") == "workitems":
-                work_item_map[safe_str(inc.get("id", ""))] = inc
+                work_item_map[safe_str(inc.get("id", ""))] = as_dict(inc)
     return work_item_map
 
 
@@ -202,12 +212,8 @@ def parse_work_item_summary_kwargs(
     ``WorkItemDetail`` stay superset (author_id/assignee_ids add on detail).
     ``user_names`` map full author id → display name (from included ``users``).
     """
-    attributes = item.get("attributes", {})
-    if not isinstance(attributes, dict):
-        attributes = {}
-    relationships = item.get("relationships", {})
-    if not isinstance(relationships, dict):
-        relationships = {}
+    attributes = as_dict(item.get("attributes"))
+    relationships = as_dict(item.get("relationships"))
 
     module_id = extract_relationship_id(relationships, "module")
     space_id, document_name = split_module_id(module_id)
@@ -259,12 +265,8 @@ def parse_work_item_detail(
     pass through as raw HTML, round-trip unchanged. ``user_names`` map full
     user id → display name (author + assignee, from included ``users``).
     """
-    attributes = item.get("attributes", {})
-    if not isinstance(attributes, dict):
-        attributes = {}
-    relationships = item.get("relationships", {})
-    if not isinstance(relationships, dict):
-        relationships = {}
+    attributes = as_dict(item.get("attributes"))
+    relationships = as_dict(item.get("relationships"))
 
     desc_obj = attributes.get("description", {})
     desc_html = ""
@@ -327,7 +329,7 @@ def parse_work_item_summaries(
     for item in data:
         if not isinstance(item, dict):
             continue
-        kwargs = parse_work_item_summary_kwargs(item, user_names)
+        kwargs = parse_work_item_summary_kwargs(as_dict(item), user_names)
         items.append(WorkItemSummary(**kwargs))
     return items
 
@@ -353,12 +355,8 @@ def parse_test_record_summary_kwargs(
     map full user id → display name (from included ``users``). Work-item
     targets keep full ids — record 5-segment id never parsed.
     """
-    attributes = item.get("attributes", {})
-    if not isinstance(attributes, dict):
-        attributes = {}
-    relationships = item.get("relationships", {})
-    if not isinstance(relationships, dict):
-        relationships = {}
+    attributes = as_dict(item.get("attributes"))
+    relationships = as_dict(item.get("relationships"))
 
     iteration = attributes.get("iteration", 0)
     executed_by_id = extract_relationship_id(relationships, "executedBy")
@@ -394,7 +392,9 @@ def parse_test_record_summaries(
         if not isinstance(item, dict):
             continue
         items.append(
-            TestRecordSummary(**parse_test_record_summary_kwargs(item, user_names))
+            TestRecordSummary(
+                **parse_test_record_summary_kwargs(as_dict(item), user_names)
+            )
         )
     return items
 
@@ -421,12 +421,8 @@ def parse_test_run_summary_kwargs(
     """``TestRunSummary`` kwargs from JSON:API resource; ``user_names`` map
     full author id → display name (from included ``users``).
     """
-    attributes = item.get("attributes", {})
-    if not isinstance(attributes, dict):
-        attributes = {}
-    relationships = item.get("relationships", {})
-    if not isinstance(relationships, dict):
-        relationships = {}
+    attributes = as_dict(item.get("attributes"))
+    relationships = as_dict(item.get("relationships"))
 
     author_id = extract_relationship_id(relationships, "author")
     return {
@@ -457,12 +453,8 @@ def parse_test_record_detail(
     through as raw HTML, round-trip unchanged. ``user_names`` map full
     user id → display name (from included ``users``).
     """
-    attributes = item.get("attributes", {})
-    if not isinstance(attributes, dict):
-        attributes = {}
-    relationships = item.get("relationships", {})
-    if not isinstance(relationships, dict):
-        relationships = {}
+    attributes = as_dict(item.get("attributes"))
+    relationships = as_dict(item.get("relationships"))
 
     comment_obj = attributes.get("comment", {})
     comment_html = ""
@@ -498,7 +490,9 @@ def parse_test_run_summaries(response: dict[str, object]) -> list[TestRunSummary
     for item in data:
         if not isinstance(item, dict):
             continue
-        items.append(TestRunSummary(**parse_test_run_summary_kwargs(item, user_names)))
+        items.append(
+            TestRunSummary(**parse_test_run_summary_kwargs(as_dict(item), user_names))
+        )
     return items
 
 
@@ -514,12 +508,8 @@ def parse_test_run_detail(
     through as raw HTML, round-trip unchanged. ``user_names`` map full
     user id → display name (from included ``users``).
     """
-    attributes = item.get("attributes", {})
-    if not isinstance(attributes, dict):
-        attributes = {}
-    relationships = item.get("relationships", {})
-    if not isinstance(relationships, dict):
-        relationships = {}
+    attributes = as_dict(item.get("attributes"))
+    relationships = as_dict(item.get("relationships"))
 
     body_obj = attributes.get("homePageContent", {})
     body_html = ""
@@ -553,14 +543,8 @@ def _parse_comment(item: dict[str, object], user_names: Mapping[str, str]) -> Co
     """``Comment`` from JSON:API resource (short relationship IDs); ``user_names``
     map full author id → display name (from included ``users``).
     """
-    attributes_raw = item.get("attributes")
-    attributes: dict[str, object] = (
-        attributes_raw if isinstance(attributes_raw, dict) else {}
-    )
-    relationships_raw = item.get("relationships")
-    relationships: dict[str, object] = (
-        relationships_raw if isinstance(relationships_raw, dict) else {}
-    )
+    attributes = as_dict(item.get("attributes"))
+    relationships = as_dict(item.get("relationships"))
 
     text_value = ""
     text_format: Literal["text/html", "text/plain"] = "text/html"
@@ -599,7 +583,7 @@ def parse_comments_page(
     if isinstance(raw_data, list):
         for entry in raw_data:
             if isinstance(entry, dict):
-                comment_items.append(_parse_comment(entry, user_names))
+                comment_items.append(_parse_comment(as_dict(entry), user_names))
 
     return make_page(comment_items, response, page_number, page_size)
 
@@ -611,14 +595,8 @@ def _parse_attachment(
     (bare filename token), not the 4-segment resource id. ``user_names`` map
     full author id → display name (from included ``users``).
     """
-    attributes_raw = item.get("attributes")
-    attributes: dict[str, object] = (
-        attributes_raw if isinstance(attributes_raw, dict) else {}
-    )
-    relationships_raw = item.get("relationships")
-    relationships: dict[str, object] = (
-        relationships_raw if isinstance(relationships_raw, dict) else {}
-    )
+    attributes = as_dict(item.get("attributes"))
+    relationships = as_dict(item.get("relationships"))
 
     length = attributes.get("length", 0)
     if not isinstance(length, int):
@@ -647,7 +625,7 @@ def parse_attachments_page(
     if isinstance(raw_data, list):
         for entry in raw_data:
             if isinstance(entry, dict):
-                attachment_items.append(_parse_attachment(entry, user_names))
+                attachment_items.append(_parse_attachment(as_dict(entry), user_names))
 
     return make_page(attachment_items, response, page_number, page_size)
 

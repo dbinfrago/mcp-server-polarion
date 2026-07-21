@@ -1,3 +1,8 @@
+<!--
+ ~ Copyright DB InfraGO AG and contributors
+ ~ SPDX-License-Identifier: MIT
+ -->
+
 # Pre-deploy evaluation gate
 
 Drives an LLM agent through the **real** in-memory MCP server against a

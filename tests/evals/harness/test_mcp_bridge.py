@@ -1,3 +1,6 @@
+# Copyright DB InfraGO AG and contributors
+# SPDX-License-Identifier: MIT
+
 """Bridge-helper tests: ``TrajectoryRecorder`` + result flatteners are pure,
 driven with stub objects — no real MCP client, no agent.
 """

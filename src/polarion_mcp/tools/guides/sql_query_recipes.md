@@ -1,3 +1,8 @@
+<!--
+ ~ Copyright DB InfraGO AG and contributors
+ ~ SPDX-License-Identifier: MIT
+ -->
+
 # list_work_items SQL recipes
 
 Copy-paste recipes for the ``SQL:(...)`` prefix of ``list_work_items``.

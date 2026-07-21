@@ -1,3 +1,6 @@
+# Copyright DB InfraGO AG and contributors
+# SPDX-License-Identifier: MIT
+
 """Link write guards: roles, target existence, delete-time link matching."""
 
 from __future__ import annotations

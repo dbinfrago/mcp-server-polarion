@@ -1,3 +1,6 @@
+# Copyright DB InfraGO AG and contributors
+# SPDX-License-Identifier: MIT
+
 """FastMCP middleware compacting tool-argument validation errors.
 
 FastMCP validate tool args via Pydantic before tool body run — per-tool

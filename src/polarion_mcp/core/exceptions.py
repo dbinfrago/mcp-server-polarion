@@ -1,3 +1,6 @@
+# Copyright DB InfraGO AG and contributors
+# SPDX-License-Identifier: MIT
+
 """Polarion API exceptions; each carry HTTP ``status_code`` for tool handlers."""
 
 from __future__ import annotations

@@ -1,3 +1,6 @@
+# Copyright DB InfraGO AG and contributors
+# SPDX-License-Identifier: MIT
+
 """Real MCP transport-path tests via ``fastmcp.Client(mcp)`` in-memory —
 cover registration → JSON Schema → lifespan → client → mocked HTTP, which
 direct-call tool tests bypass.

@@ -1,3 +1,6 @@
+# Copyright DB InfraGO AG and contributors
+# SPDX-License-Identifier: MIT
+
 """Document tools — query, read, create, update, and copy."""
 
 from __future__ import annotations
@@ -64,6 +67,7 @@ from polarion_mcp.tools._shared.pagination import (
     make_page,
 )
 from polarion_mcp.tools._shared.parse import (
+    as_dict,
     extract_relationship_id,
     extract_short_id,
     parse_included_user_name_map,
@@ -162,9 +166,7 @@ def _parse_document_part(
     """JSON:API document-part resource → model; ``None`` if invalid."""
     if not isinstance(item, dict):
         return None
-    attributes = item.get("attributes", {})
-    if not isinstance(attributes, dict):
-        attributes = {}
+    attributes = as_dict(item.get("attributes"))
 
     full_id = safe_str(item.get("id", ""))
     short_id = full_id.rsplit("/", maxsplit=1)[-1] if "/" in full_id else full_id
@@ -190,9 +192,7 @@ def _parse_document_part(
     )
     level = _resolve_heading_level(attributes) if part_type == "heading" else 0
 
-    relationships = item.get("relationships", {})
-    if not isinstance(relationships, dict):
-        relationships = {}
+    relationships = as_dict(item.get("relationships"))
     linked = _resolve_linked_work_item(relationships, work_item_map)
 
     next_full_id = extract_relationship_id(relationships, "nextPart")
@@ -325,12 +325,8 @@ def _extract_document_from_module(
     space_id, document_name = split_module_id(safe_str(resource.get("id", "")))
     if not space_id or not document_name:
         return
-    attrs = resource.get("attributes")
-    if not isinstance(attrs, dict):
-        attrs = {}
-    relationships = resource.get("relationships")
-    if not isinstance(relationships, dict):
-        relationships = {}
+    attrs = as_dict(resource.get("attributes"))
+    relationships = as_dict(resource.get("relationships"))
     documents[(space_id, document_name)] = _DocumentMeta(
         type=safe_str(attrs.get("type", "")),
         status=safe_str(attrs.get("status", "")),
@@ -664,15 +660,9 @@ async def get_document(
             f"Failed to get document '{document_name}': {exc.message}"
         ) from exc
 
-    data = response.get("data", {})
-    if not isinstance(data, dict):
-        data = {}
-    attributes = data.get("attributes", {})
-    if not isinstance(attributes, dict):
-        attributes = {}
-    relationships = data.get("relationships", {})
-    if not isinstance(relationships, dict):
-        relationships = {}
+    data = as_dict(response.get("data"))
+    attributes = as_dict(data.get("attributes"))
+    relationships = as_dict(data.get("relationships"))
     # ids = join keys into included users; surfaced short-form for requery too.
     user_names = parse_included_user_name_map(response)
     author_full = extract_relationship_id(relationships, "author")

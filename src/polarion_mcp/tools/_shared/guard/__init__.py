@@ -1,3 +1,6 @@
+# Copyright DB InfraGO AG and contributors
+# SPDX-License-Identifier: MIT
+
 """Pre-write guards: Polarion persist unknown enum ids / custom-field keys as
 silent ghosts (HTTP 200, invisible to UI and Lucene) — each guard fetch real
 options and raise before write. Fail-closed — validation error block write

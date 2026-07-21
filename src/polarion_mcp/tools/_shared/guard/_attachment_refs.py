@@ -1,3 +1,6 @@
+# Copyright DB InfraGO AG and contributors
+# SPDX-License-Identifier: MIT
+
 """Attachment-ref guard core: extract scheme refs from HTML bodies; create =
 reject outright, update = verify vs live attachment id set. No caching --
 attachment set churn on UI upload; stale cache false-reject fresh upload or

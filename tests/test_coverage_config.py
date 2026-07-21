@@ -1,3 +1,6 @@
+# Copyright DB InfraGO AG and contributors
+# SPDX-License-Identifier: MIT
+
 r"""Guard pyproject coverage ``exclude_lines`` vs false-positive block drops.
 
 Bare ``\.\.\.`` pattern once matched literal ``...`` inside Field description

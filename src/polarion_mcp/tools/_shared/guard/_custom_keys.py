@@ -1,3 +1,6 @@
+# Copyright DB InfraGO AG and contributors
+# SPDX-License-Identifier: MIT
+
 """Custom-field key validation shared by work-item / document / test-run
 guards: one control-flow engine over axis-supplied cache + fetch closures —
 sampling strategies differ per axis, check algorithm must not.

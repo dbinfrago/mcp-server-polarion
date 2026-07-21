@@ -1,3 +1,6 @@
+# Copyright DB InfraGO AG and contributors
+# SPDX-License-Identifier: MIT
+
 """Request-layer building blocks for guard submodules: fail-closed GET
 translation + page iteration, kept orthogonal — call sites compose only
 what their error semantics need.
@@ -76,7 +79,8 @@ async def paged_responses(
         data = response.get("data", [])
         if not isinstance(data, list):
             return
-        yield data, response
+        page: list[object] = list(data)
+        yield page, response
         if len(data) < GUARD_PAGE_SIZE:
             return
         page_number += 1

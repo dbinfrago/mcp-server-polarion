@@ -1,3 +1,6 @@
+# Copyright DB InfraGO AG and contributors
+# SPDX-License-Identifier: MIT
+
 """Test-run write guards: enums (``testing`` context), template resolution,
 custom-field keys.
 """

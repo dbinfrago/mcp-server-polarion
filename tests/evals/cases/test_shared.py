@@ -1,3 +1,6 @@
+# Copyright DB InfraGO AG and contributors
+# SPDX-License-Identifier: MIT
+
 """Shared-factory invariants: ``make_case`` assembles the one metadata shape
 every category consumes, threading ``min_pass_rate`` and extra params through
 verbatim.

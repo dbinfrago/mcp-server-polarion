@@ -1,3 +1,6 @@
+# Copyright DB InfraGO AG and contributors
+# SPDX-License-Identifier: MIT
+
 """Shared Case factory: every behaviour category build one metadata shape
 (``check``/``params``/``min_pass_rate``/``intent``/``covers``) consumed by
 ``run.py`` + ``CheckDispatchEvaluator``. Category files bind threshold via thin

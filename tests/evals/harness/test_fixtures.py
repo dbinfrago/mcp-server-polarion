@@ -1,3 +1,6 @@
+# Copyright DB InfraGO AG and contributors
+# SPDX-License-Identifier: MIT
+
 """Referential-integrity checks on ``SEEDS``: a broken cross-reference would
 otherwise surface as a late ``KeyError`` deep in ``FakePolarion`` only when a
 case happens to hit the affected entity. Catching it at the data layer keeps

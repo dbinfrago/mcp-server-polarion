@@ -1,3 +1,6 @@
+# Copyright DB InfraGO AG and contributors
+# SPDX-License-Identifier: MIT
+
 """Pagination math — `make_page` total/has_more derivation, `compute_has_more`,
 `extract_total_count`, `has_links_next` branch coverage. Behavior shared by
 every list tool.

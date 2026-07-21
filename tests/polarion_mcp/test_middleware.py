@@ -1,3 +1,6 @@
+# Copyright DB InfraGO AG and contributors
+# SPDX-License-Identifier: MIT
+
 """Tool-argument ValidationError compaction middleware: pure
 ``compact_validation_error`` seam plus ``on_call_tool`` wrapper behaviour.
 """

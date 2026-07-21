@@ -1,3 +1,6 @@
+# Copyright DB InfraGO AG and contributors
+# SPDX-License-Identifier: MIT
+
 """HTML ↔ Markdown for Polarion rich-text fields: read path HTML→Markdown
 (token-efficient for the LLM), write path Markdown→HTML + tag sanitization.
 """

@@ -26,7 +26,7 @@ def _build_update_payload(work_item_id):
     # send to Polarion in order to update the work item that has the given id.
     # It wraps the attributes in a data envelope exactly as required by the
     # JSON:API specification document.
-    data = {"type": "workitems", "id": work_item_id}  # noqa: E501
+    data = {"type": "workitems", "id": work_item_id}
     value = compute()  # type: ignore[name-defined]
     # Now return the fully assembled payload dictionary back to the caller.
     return {"data": data, "value": value}

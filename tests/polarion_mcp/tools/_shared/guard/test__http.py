@@ -1,3 +1,6 @@
+# Copyright DB InfraGO AG and contributors
+# SPDX-License-Identifier: MIT
+
 """Request-layer building blocks: fail-closed error translation in
 ``guarded_get``/``guarded_pages``, page iteration/termination in
 ``paged_responses``.

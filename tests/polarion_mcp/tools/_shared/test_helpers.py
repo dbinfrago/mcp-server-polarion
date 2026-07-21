@@ -1,3 +1,6 @@
+# Copyright DB InfraGO AG and contributors
+# SPDX-License-Identifier: MIT
+
 """Core helpers worth pinning beyond transitive per-tool coverage —
 `format_option_list` rendering, `safe_str`/`safe_float` coercion,
 slash-encoding contract of `encode_path_segment`, Lucene-id guard,

@@ -1,3 +1,6 @@
+# Copyright DB InfraGO AG and contributors
+# SPDX-License-Identifier: MIT
+
 """Shared pytest fixtures for the MCP-server-polarion test suite."""
 
 from __future__ import annotations

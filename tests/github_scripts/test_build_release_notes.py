@@ -1,3 +1,6 @@
+# Copyright DB InfraGO AG and contributors
+# SPDX-License-Identifier: MIT
+
 """Release-notes helper tests, loaded by path via importlib with `_gh`
 monkeypatched. Pure `tag_highlights` only; `main()` left to the workflow.
 """

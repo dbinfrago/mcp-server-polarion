@@ -1,3 +1,6 @@
+# Copyright DB InfraGO AG and contributors
+# SPDX-License-Identifier: MIT
+
 """Work item link models — views, create/delete/update specs + results."""
 
 from __future__ import annotations

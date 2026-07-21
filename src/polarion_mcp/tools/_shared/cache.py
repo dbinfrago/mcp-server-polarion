@@ -1,3 +1,6 @@
+# Copyright DB InfraGO AG and contributors
+# SPDX-License-Identifier: MIT
+
 """In-process TTL caches for near-static project facts — spare server's
 tight budget (<=3 req/s, no concurrency). Own ALL cache state; tool logic
 reach it only via typed get / store wrappers.

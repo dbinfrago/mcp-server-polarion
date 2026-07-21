@@ -1,3 +1,6 @@
+# Copyright DB InfraGO AG and contributors
+# SPDX-License-Identifier: MIT
+
 """Pagination math for list tools: total-count extraction, has-more decision,
 shared ``make_page`` wrapper every list response end in.
 """

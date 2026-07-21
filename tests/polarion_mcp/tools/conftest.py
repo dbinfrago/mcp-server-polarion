@@ -1,3 +1,6 @@
+# Copyright DB InfraGO AG and contributors
+# SPDX-License-Identifier: MIT
+
 """Shared fixtures: tools called direct with mock ``PolarionClient``
 injected via mock ``Context``.
 """

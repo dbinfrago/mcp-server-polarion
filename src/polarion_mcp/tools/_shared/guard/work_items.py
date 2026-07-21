@@ -1,3 +1,6 @@
+# Copyright DB InfraGO AG and contributors
+# SPDX-License-Identifier: MIT
+
 """Work-item write guards: enum args, custom-field keys/values, bulk id/type
 resolution.
 """

@@ -1,3 +1,6 @@
+# Copyright DB InfraGO AG and contributors
+# SPDX-License-Identifier: MIT
+
 """Custom-field policy: standard-attribute allowlists + read (extract) and
 write (merge) helpers splitting inline customs from standard Polarion attrs.
 """

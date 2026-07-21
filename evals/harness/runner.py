@@ -1,3 +1,6 @@
+# Copyright DB InfraGO AG and contributors
+# SPDX-License-Identifier: MIT
+
 """Run one eval case end to end. ``run_case`` = synchronous ``task`` callable
 for ``strands_evals``; one ``asyncio.run`` drive Agent -> bridged tools ->
 in-memory server -> respx -> FakePolarion. LLM traffic fall through to real

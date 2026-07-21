@@ -1,3 +1,6 @@
+# Copyright DB InfraGO AG and contributors
+# SPDX-License-Identifier: MIT
+
 """Custom-field key validation: the shared check engine's control flow plus
 unknown-key rejection and key extraction from JSON:API data lists.
 """

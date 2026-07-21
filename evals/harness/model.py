@@ -1,3 +1,6 @@
+# Copyright DB InfraGO AG and contributors
+# SPDX-License-Identifier: MIT
+
 """Eval-agent model factory: one LiteLLM adapter, backend switched via
 ``EVAL_MODEL`` (e.g. ``openai/gpt-4o-mini``, ``ollama/...`` + base URL).
 ``temperature=0`` / ``parallel_tool_calls=False`` keep gate stable;

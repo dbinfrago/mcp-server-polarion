@@ -1,3 +1,6 @@
+# Copyright DB InfraGO AG and contributors
+# SPDX-License-Identifier: MIT
+
 """mcp-scan summary tests, loaded by path via importlib. Pure ``render``
 only; ``main()`` left to the workflow.
 """
