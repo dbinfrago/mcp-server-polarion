@@ -1,8 +1,8 @@
-<!-- mcp-name: io.github.devemberx/mcp-server-polarion -->
+<!-- mcp-name: io.github.dbinfrago/mcp-server-polarion -->
 
 <div align="center">
 
-<img src="https://raw.githubusercontent.com/devemberx/mcp-server-polarion/main/.github/assets/icon.png" alt="mcp-server-polarion" width="140">
+<img src="https://raw.githubusercontent.com/dbinfrago/mcp-server-polarion/main/.github/assets/icon.png" alt="mcp-server-polarion" width="140">
 
 # mcp-server-polarion
 
@@ -10,8 +10,8 @@
 
 [Features](#features) · [Quickstart](#quickstart) · [Tools](#tools) · [Example Prompts](#example-prompts) · [Setup](#setup)
 
-[![CI](https://github.com/devemberx/mcp-server-polarion/actions/workflows/ci.yml/badge.svg)](https://github.com/devemberx/mcp-server-polarion/actions/workflows/ci.yml)
-[![Publish](https://github.com/devemberx/mcp-server-polarion/actions/workflows/publish.yml/badge.svg?event=push)](https://github.com/devemberx/mcp-server-polarion/actions/workflows/publish.yml)
+[![CI](https://github.com/dbinfrago/mcp-server-polarion/actions/workflows/ci.yml/badge.svg)](https://github.com/dbinfrago/mcp-server-polarion/actions/workflows/ci.yml)
+[![Publish](https://github.com/dbinfrago/mcp-server-polarion/actions/workflows/publish.yml/badge.svg?event=push)](https://github.com/dbinfrago/mcp-server-polarion/actions/workflows/publish.yml)
 [![PyPI](https://img.shields.io/pypi/v/mcp-server-polarion)](https://pypi.org/project/mcp-server-polarion/)
 [![Python 3.13+](https://img.shields.io/badge/python-3.13%2B-blue)](https://www.python.org/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
@@ -20,7 +20,7 @@
 
 A [Model Context Protocol (MCP)](https://modelcontextprotocol.io) server for **Polarion ALM**, built for real-world instances: every write supports `dry_run`, guards validate fields and enum values before anything is committed, and requests are automatically paced to Polarion's rate limits — so an AI assistant can work on production data without surprises.
 
-![mcp-server-polarion demo](https://raw.githubusercontent.com/devemberx/mcp-server-polarion/main/.github/assets/demo.gif)
+![mcp-server-polarion demo](https://raw.githubusercontent.com/dbinfrago/mcp-server-polarion/main/.github/assets/demo.gif)
 
 ## Features
 
@@ -37,8 +37,8 @@ Requires **Polarion 2506+** and [**uv**](https://docs.astral.sh/uv/) — see [Pr
 
 ```bash
 claude mcp add mcp-server-polarion \
-  -e POLARION_URL=https://polarion.example.com \
-  -e POLARION_TOKEN=your-personal-access-token \
+  -e POLARION_HOST=https://polarion.example.com \
+  -e POLARION_PAT=your-personal-access-token \
   -- uvx mcp-server-polarion
 ```
 
@@ -204,8 +204,8 @@ No other installation is needed — `uvx mcp-server-polarion` downloads and runs
 
 | Variable | Description | Example |
 |---|---|---|
-| `POLARION_URL` | Base URL of your Polarion instance | `https://polarion.example.com` |
-| `POLARION_TOKEN` | Personal Access Token for authentication | `your-personal-access-token` |
+| `POLARION_HOST` | Base URL of your Polarion instance | `https://polarion.example.com` |
+| `POLARION_PAT` | Personal Access Token for authentication | `your-personal-access-token` |
 
 To generate a Personal Access Token, open Polarion, click your user name, and go to **My Account → Personal Access Tokens**.
 
@@ -224,8 +224,8 @@ Add to `.vscode/mcp.json`:
       "command": "uvx",
       "args": ["mcp-server-polarion"],
       "env": {
-        "POLARION_URL": "https://polarion.example.com",
-        "POLARION_TOKEN": "your-personal-access-token"
+        "POLARION_HOST": "https://polarion.example.com",
+        "POLARION_PAT": "your-personal-access-token"
       }
     }
   }
@@ -246,8 +246,8 @@ Add to `claude_desktop_config.json`:
       "command": "uvx",
       "args": ["mcp-server-polarion"],
       "env": {
-        "POLARION_URL": "https://polarion.example.com",
-        "POLARION_TOKEN": "your-personal-access-token"
+        "POLARION_HOST": "https://polarion.example.com",
+        "POLARION_PAT": "your-personal-access-token"
       }
     }
   }
@@ -268,8 +268,8 @@ Add to Cursor MCP settings:
       "command": "uvx",
       "args": ["mcp-server-polarion"],
       "env": {
-        "POLARION_URL": "https://polarion.example.com",
-        "POLARION_TOKEN": "your-personal-access-token"
+        "POLARION_HOST": "https://polarion.example.com",
+        "POLARION_PAT": "your-personal-access-token"
       }
     }
   }
@@ -285,8 +285,8 @@ Register via the `claude mcp add` command:
 
 ```bash
 claude mcp add mcp-server-polarion \
-  -e POLARION_URL=https://polarion.example.com \
-  -e POLARION_TOKEN=your-personal-access-token \
+  -e POLARION_HOST=https://polarion.example.com \
+  -e POLARION_PAT=your-personal-access-token \
   -- uvx mcp-server-polarion
 ```
 

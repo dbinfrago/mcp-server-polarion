@@ -8,7 +8,7 @@ MCP server: AI read/write Polarion ALM. FastMCP 3.0, strict async, fully typed.
 uv sync --dev                                            # install deps
 uv run pytest                                            # all tests
 uv run ruff check . && uv run ruff format . && uv run mypy src/  # lint + format + types
-uv run pytest --cov=src/mcp_server_polarion --cov=evals --cov-report=xml \
+uv run pytest --cov=src/polarion_mcp --cov=evals --cov-report=xml \
   && uv run diff-cover coverage.xml --compare-branch=origin/main --fail-under=90  # changed-line gate — run before push
 uv run mcp-server-polarion                               # run server (stdio)
 ```
@@ -17,7 +17,7 @@ CI: same order + `ruff format --check` + `pytest --cov-fail-under=90`; diff-cove
 
 ## Architecture
 
-- `core/` — `client.py` (async httpx; serialize + pace + retry per Gotchas), `exceptions.py`, `config.py` (`POLARION_URL`/`POLARION_TOKEN`), `logging.py` (stderr-only).
+- `core/` — `client.py` (async httpx; serialize + pace + retry per Gotchas), `exceptions.py`, `config.py` (`POLARION_HOST`/`POLARION_PAT`), `logging.py` (stderr-only).
 - `tools/` — domain module per resource; `_build_*_payload` = unit-test seam; `tools/__init__.py` import registers `@mcp.tool`s. `_shared/`: `parse.py` (JSON:API→models), `pagination.py`, `fields.py`/`custom_fields.py` (sparse-fieldset + custom-field policy), `cache.py` (`TTLCache`), `sql.py`, `guard/` (pre-write validation, submodule per domain axis; new guards compose `_http.py` `guarded_get`/`guarded_pages` + `_custom_keys.py` `check_custom_keys`). `tools/guides/` = on-demand data served by `recipes.py`.
 - `middleware.py` — compact tool-arg `ValidationError` to one-line summary (raw Pydantic dump = token waste).
 - `utils/html.py` — Markdown↔HTML, `stamp_block_ids`, `first_anchorless_block`.
@@ -90,7 +90,7 @@ CI: same order + `ruff format --check` + `pytest --cov-fail-under=90`; diff-cove
 
 ## Testing
 
-- `tests/mcp_server_polarion/` mirror `src` package one-to-one (`tests/` also hold `claude_hooks/`, `github_scripts/`, `evals/`); shared fixtures `tests/conftest.py`; `mock_client`/`mock_ctx` + autouse guard-cache reset in `tools/conftest.py`.
+- `tests/polarion_mcp/` mirror `src` package one-to-one (`tests/` also hold `claude_hooks/`, `github_scripts/`, `evals/`); shared fixtures `tests/conftest.py`; `mock_client`/`mock_ctx` + autouse guard-cache reset in `tools/conftest.py`.
 - `pytest-asyncio` `mode=auto`. Tool tests call functions directly (`@mcp.tool` return original); client tests use `respx`. Pydantic `Field` constraints bypass JSON Schema on direct call — verify via `TypeAdapter` reconstruction.
 - New `@mcp.tool` needs update `EXPECTED_TOOL_NAMES` in `test_mcp_transport.py` + README tool-table row (marker-anchored sync test, same file).
 - `tests/evals/` open with `pytest.importorskip` (`evals` group; CI sync `--group evals`).

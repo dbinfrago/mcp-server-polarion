@@ -1,16 +1,16 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
-  "name": "io.github.devemberx/mcp-server-polarion",
+  "name": "io.github.dbinfrago/mcp-server-polarion",
   "description": "MCP server for Polarion ALM — read and write documents and work items",
   "icons": [
     {
-      "src": "https://raw.githubusercontent.com/devemberx/mcp-server-polarion/main/.github/assets/icon.png",
+      "src": "https://raw.githubusercontent.com/dbinfrago/mcp-server-polarion/main/.github/assets/icon.png",
       "mimeType": "image/png",
       "sizes": ["512x512"]
     }
   ],
   "repository": {
-    "url": "https://github.com/devemberx/mcp-server-polarion",
+    "url": "https://github.com/dbinfrago/mcp-server-polarion",
     "source": "github"
   },
   "version": "0.0.0",
@@ -24,12 +24,12 @@
       },
       "environmentVariables": [
         {
-          "name": "POLARION_URL",
+          "name": "POLARION_HOST",
           "description": "Base URL of the Polarion server",
           "isRequired": true
         },
         {
-          "name": "POLARION_TOKEN",
+          "name": "POLARION_PAT",
           "description": "Polarion personal access token",
           "isRequired": true,
           "isSecret": true

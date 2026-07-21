@@ -10,7 +10,7 @@ RUN uv sync --frozen --no-dev --no-editable
 FROM python:3.13-slim
 LABEL org.opencontainers.image.title="mcp-server-polarion" \
       org.opencontainers.image.description="MCP server for Polarion ALM — read and write documents and work items" \
-      org.opencontainers.image.source="https://github.com/devemberx/mcp-server-polarion" \
+      org.opencontainers.image.source="https://github.com/dbinfrago/mcp-server-polarion" \
       org.opencontainers.image.licenses="MIT"
 COPY --from=build /app/.venv /app/.venv
 ENV PATH="/app/.venv/bin:$PATH"

@@ -17,8 +17,8 @@ from strands.hooks import BeforeModelCallEvent, HookRegistry
 from strands_evals import Case
 from strands_evals.types import TaskOutput
 
-import mcp_server_polarion.core.client as _client_mod
-from mcp_server_polarion.server import mcp
+import polarion_mcp.core.client as _client_mod
+from polarion_mcp.server import mcp
 
 from .fake_polarion import FakePolarion
 from .fixtures import POLARION_HOST, PROJECT
@@ -56,10 +56,10 @@ def _extract_text(result: Any) -> str:
 
 
 def _set_polarion_env() -> None:
-    # Hard-set, not setdefault: inherited real POLARION_URL would route writes
+    # Hard-set, not setdefault: inherited real POLARION_HOST would route writes
     # (respx match by host) to live instance.
-    os.environ["POLARION_URL"] = POLARION_HOST
-    os.environ["POLARION_TOKEN"] = "fake-token"
+    os.environ["POLARION_HOST"] = POLARION_HOST
+    os.environ["POLARION_PAT"] = "fake-token"
 
 
 class _CycleGuard:

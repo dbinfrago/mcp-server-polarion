@@ -19,6 +19,9 @@ build/
 *.egg-info/
 *.egg
 
+# setuptools_scm generated version file
+src/polarion_mcp/_version.py
+
 # Tool caches
 .mypy_cache/
 .dmypy.json

@@ -1,0 +1,167 @@
+"""Test-run write guards: enums (``testing`` context), template resolution,
+custom-field keys.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable
+
+from polarion_mcp.core.client import PolarionClient
+from polarion_mcp.core.exceptions import PolarionNotFoundError
+from polarion_mcp.tools._shared.cache import (
+    get_test_run_custom_keys,
+    invalidate_test_run_custom_keys,
+    store_test_run_custom_keys,
+)
+from polarion_mcp.tools._shared.custom_fields import (
+    STANDARD_TEST_RUN_ATTRIBUTES,
+)
+from polarion_mcp.tools._shared.guard._custom_keys import (
+    check_custom_keys,
+    custom_keys_from_data_list,
+)
+from polarion_mcp.tools._shared.guard._http import (
+    guarded_get,
+    guarded_pages,
+)
+from polarion_mcp.tools._shared.guard.enums import check_project_enum_roles
+from polarion_mcp.tools._shared.helpers import (
+    encode_path_segment,
+    format_option_list,
+)
+
+
+async def guard_test_run_enums(
+    client: PolarionClient,
+    project_id: str,
+    *,
+    type: str | None = None,
+    status: str | None = None,
+) -> None:
+    """Validate test-run ``type``/``status`` against ``testing``-context
+    project enumerations — testruns have no ``getAvailableOptions`` endpoint,
+    and ``~`` wildcard context not resolve these enums.
+    """
+    await check_project_enum_roles(
+        client,
+        project_id,
+        "testrun-type",
+        [type] if type else [],
+        field_label="test run type",
+        discovery_hint="use list_test_runs to see values in use.",
+        context="testing",
+    )
+    await check_project_enum_roles(
+        client,
+        project_id,
+        "testrun-status",
+        [status] if status else [],
+        field_label="test run status",
+        discovery_hint="use list_test_runs to see values in use.",
+        context="testing",
+    )
+
+
+async def guard_test_run_templates(
+    client: PolarionClient,
+    project_id: str,
+    template_ids: Iterable[str],
+) -> None:
+    """Resolve each template id before write — Polarion not validate
+    relationship targets. Run instances rejected too: ``isTemplate``
+    served only (as ``true``) on templates, absent on instances.
+    """
+    for template_id in sorted({t for t in template_ids if t}):
+        path = (
+            f"/projects/{encode_path_segment(project_id)}"
+            f"/testruns/{encode_path_segment(template_id)}"
+        )
+        try:
+            response = await guarded_get(
+                client,
+                path,
+                {"fields[testruns]": "id,isTemplate"},
+                what="test run templates",
+                project_id=project_id,
+            )
+        except PolarionNotFoundError as exc:
+            raise ValueError(
+                f"Test run template '{template_id}' not found in project "
+                f"'{project_id}'. Use list_test_runs(templates=True) to "
+                f"discover template ids."
+            ) from exc
+
+        data = response.get("data", {})
+        attributes = data.get("attributes") if isinstance(data, dict) else None
+        is_template = (
+            attributes.get("isTemplate") if isinstance(attributes, dict) else None
+        )
+        if is_template is not True:
+            raise ValueError(
+                f"Test run '{template_id}' in project '{project_id}' is a run "
+                f"instance, not a template. Use list_test_runs(templates=True) "
+                f"to discover template ids."
+            )
+
+
+async def _fetch_test_run_custom_keys(
+    client: PolarionClient,
+    project_id: str,
+) -> frozenset[str]:
+    """Union of custom-field keys sampled from project's runs + templates —
+    testrun custom fields = project config (no type axis, no SQL needed).
+    Cached even if empty.
+    """
+    path = f"/projects/{encode_path_segment(project_id)}/testruns"
+    keys: set[str] = set()
+    for templates in (False, True):
+        base_params: dict[str, str | int] = {
+            "fields[testruns]": "@all",
+        }
+        if templates:
+            base_params["templates"] = "true"
+        async for data, _response in guarded_pages(
+            client, path, base_params, what="custom_fields keys", project_id=project_id
+        ):
+            keys.update(custom_keys_from_data_list(data, STANDARD_TEST_RUN_ATTRIBUTES))
+
+    result = frozenset(keys)
+    store_test_run_custom_keys(project_id, result)
+    return result
+
+
+async def _check_test_run_custom_keys(
+    client: PolarionClient,
+    project_id: str,
+    custom_fields: dict[str, object],
+) -> None:
+    await check_custom_keys(
+        custom_fields,
+        get_cached=lambda: get_test_run_custom_keys(project_id),
+        invalidate=lambda: invalidate_test_run_custom_keys(project_id),
+        fetch=lambda: _fetch_test_run_custom_keys(client, project_id),
+        scope=f"test runs in project '{project_id}'",
+        discovery_tool="sample of existing runs",
+        empty_schema_error=(
+            f"Cannot verify custom_fields {format_option_list(custom_fields)} for "
+            f"test runs in project '{project_id}': no existing test run has custom "
+            f"fields populated, so the schema can't be sampled. Refusing the write "
+            f"-- an unknown key ghosts silently (invisible to UI/Lucene). Do not "
+            f"create runs to work around this; ask the user to confirm these "
+            f"custom-field ids exist for test runs."
+        ),
+    )
+
+
+async def guard_test_run_custom_fields(
+    client: PolarionClient,
+    project_id: str,
+    custom_fields: dict[str, object],
+) -> None:
+    """Validate ``custom_fields`` keys before test-run write. Keys only —
+    testruns have no ``getAvailableOptions``, enum-typed *values* defer to
+    Polarion (wrong option ids there ghost; keys = the guardable axis).
+    """
+    if not custom_fields:
+        return
+    await _check_test_run_custom_keys(client, project_id, custom_fields)

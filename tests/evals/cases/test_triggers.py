@@ -13,7 +13,7 @@ pytest.importorskip("strands_evals")
 
 from evals.cases.triggers import CASES, _case
 from evals.evaluators import checks
-from tests.mcp_server_polarion.test_mcp_transport import EXPECTED_TOOL_NAMES
+from tests.polarion_mcp.test_mcp_transport import EXPECTED_TOOL_NAMES
 
 
 class TestCases:

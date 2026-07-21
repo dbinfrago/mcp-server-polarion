@@ -13,7 +13,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 # Mirror [tool.coverage.run] source.
-COVERAGE_SOURCE_DIRS = ("src/mcp_server_polarion", "evals")
+COVERAGE_SOURCE_DIRS = ("src/polarion_mcp", "evals")
 
 
 def _exclude_patterns() -> list[re.Pattern[str]]:

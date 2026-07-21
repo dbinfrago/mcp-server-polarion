@@ -68,11 +68,11 @@ class TestCycleGuard:
 
 class TestSetPolarionEnv:
     def test_hard_sets_both_vars(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setenv("POLARION_URL", "https://real.example.com")
-        monkeypatch.delenv("POLARION_TOKEN", raising=False)
+        monkeypatch.setenv("POLARION_HOST", "https://real.example.com")
+        monkeypatch.delenv("POLARION_PAT", raising=False)
         _set_polarion_env()
-        assert os.environ["POLARION_URL"] == POLARION_HOST
-        assert os.environ["POLARION_TOKEN"] == "fake-token"
+        assert os.environ["POLARION_HOST"] == POLARION_HOST
+        assert os.environ["POLARION_PAT"] == "fake-token"
 
 
 def test_agent_error_prefix_is_a_sentinel() -> None:

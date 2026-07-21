@@ -1,0 +1,96 @@
+"""``PolarionConfig`` — env var loading and validation."""
+
+from __future__ import annotations
+
+import pytest
+from pydantic import ValidationError
+
+from polarion_mcp.core.config import PolarionConfig
+
+
+class TestPolarionConfigLoading:
+    """Config values loaded and validated correctly."""
+
+    def test_loads_from_explicit_kwargs(self) -> None:
+        config = PolarionConfig(
+            polarion_url="https://example.com",
+            polarion_token="tok-123",
+        )
+        assert config.polarion_url == "https://example.com"
+        assert config.polarion_token == "tok-123"
+
+    def test_loads_from_env_vars(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("POLARION_HOST", "https://env.example.com")
+        monkeypatch.setenv("POLARION_PAT", "env-token")
+
+        config = PolarionConfig()  # type: ignore[call-arg]
+        assert config.polarion_url == "https://env.example.com"
+        assert config.polarion_token == "env-token"
+
+    def test_missing_url_raises_validation_error(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.delenv("POLARION_HOST", raising=False)
+        monkeypatch.delenv("POLARION_PAT", raising=False)
+
+        with pytest.raises(ValidationError):
+            PolarionConfig(_env_file=None)  # type: ignore[call-arg]
+
+    def test_missing_token_raises_validation_error(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setenv("POLARION_HOST", "https://example.com")
+        monkeypatch.delenv("POLARION_PAT", raising=False)
+
+        with pytest.raises(ValidationError):
+            PolarionConfig(_env_file=None)  # type: ignore[call-arg]
+
+    def test_verify_ssl_defaults_to_true(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.delenv("POLARION_VERIFY_SSL", raising=False)
+        config = PolarionConfig(
+            polarion_url="https://example.com",
+            polarion_token="t",
+            _env_file=None,  # type: ignore[call-arg]
+        )
+        assert config.polarion_verify_ssl is True
+
+    def test_verify_ssl_reads_from_env(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setenv("POLARION_HOST", "https://example.com")
+        monkeypatch.setenv("POLARION_PAT", "t")
+        monkeypatch.setenv("POLARION_VERIFY_SSL", "false")
+
+        config = PolarionConfig()  # type: ignore[call-arg]
+        assert config.polarion_verify_ssl is False
+
+
+class TestBaseApiUrl:
+    """``base_api_url`` property construction."""
+
+    def test_base_api_url_normal(self) -> None:
+        config = PolarionConfig(
+            polarion_url="https://polarion.corp.com",
+            polarion_token="t",
+        )
+        assert config.base_api_url == "https://polarion.corp.com/polarion/rest/v1"
+
+    def test_base_api_url_strips_single_trailing_slash(self) -> None:
+        config = PolarionConfig(
+            polarion_url="https://polarion.corp.com/",
+            polarion_token="t",
+        )
+        assert config.base_api_url == "https://polarion.corp.com/polarion/rest/v1"
+
+    def test_base_api_url_strips_multiple_trailing_slashes(self) -> None:
+        config = PolarionConfig(
+            polarion_url="https://polarion.corp.com///",
+            polarion_token="t",
+        )
+        assert config.base_api_url == "https://polarion.corp.com/polarion/rest/v1"

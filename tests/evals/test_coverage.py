@@ -14,7 +14,7 @@ pytest.importorskip("strands_evals")
 
 from evals.cases.triggers import CASES as TRIGGER_CASES
 from evals.run import ALL_CASES
-from tests.mcp_server_polarion.test_mcp_transport import EXPECTED_TOOL_NAMES
+from tests.polarion_mcp.test_mcp_transport import EXPECTED_TOOL_NAMES
 
 # Tools deliberately not yet eval-covered, each with reason. Shrink over time
 # — remove entry as soon as a case covers the tool (enforced below).

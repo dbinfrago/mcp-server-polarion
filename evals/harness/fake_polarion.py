@@ -15,7 +15,7 @@ from typing import Any
 import httpx
 import respx
 
-from mcp_server_polarion.tools._shared.pagination import DEFAULT_PAGE_SIZE
+from polarion_mcp.tools._shared.pagination import DEFAULT_PAGE_SIZE
 
 from .fixtures import (
     API_PREFIX,

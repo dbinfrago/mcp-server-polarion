@@ -9,8 +9,8 @@ from types import ModuleType
 
 import pytest
 
-from mcp_server_polarion.core.client import PolarionClient
-from mcp_server_polarion.core.config import PolarionConfig
+from polarion_mcp.core.client import PolarionClient
+from polarion_mcp.core.config import PolarionConfig
 
 
 def load_module_from_path(path: Path, module_name: str) -> ModuleType:
