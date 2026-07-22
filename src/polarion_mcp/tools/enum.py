@@ -12,6 +12,12 @@ from __future__ import annotations
 from typing import Literal
 
 from fastmcp import Context
+from polarion_rest_api_client.open_api_client.api.documents import (
+    get_available_enum_options_for_document_type,
+)
+from polarion_rest_api_client.open_api_client.api.work_items import (
+    get_available_enum_options_for_work_item_type,
+)
 from pydantic import Field
 
 from polarion_mcp.core.exceptions import (
@@ -31,6 +37,11 @@ from polarion_mcp.tools._shared.pagination import (
 )
 from polarion_mcp.tools._shared.parse import as_dict, parse_enum_option
 
+_ENUM_OPTIONS_ENDPOINT = {
+    "workitems": get_available_enum_options_for_work_item_type,
+    "documents": get_available_enum_options_for_document_type,
+}
+
 
 async def _list_enum_options(  # noqa: PLR0913
     ctx: Context,
@@ -44,18 +55,17 @@ async def _list_enum_options(  # noqa: PLR0913
     page_number: int,
 ) -> PaginatedResult[EnumOption]:
     client = get_client(ctx)
-    path = (
-        f"/projects/{encode_path_segment(project_id)}"
-        f"/{resource}/fields/{encode_path_segment(field_id)}"
-        "/actions/getAvailableOptions"
-    )
-    params: dict[str, str | int] = {
-        "type": type_id,
-        "page[size]": page_size,
-        "page[number]": page_number,
-    }
+    endpoint = _ENUM_OPTIONS_ENDPOINT[resource]
     try:
-        response = await client.get(path, params=params)
+        result = await endpoint.asyncio_detailed(
+            encode_path_segment(project_id),
+            encode_path_segment(field_id),
+            client=client.api,
+            type_=type_id,
+            pagesize=page_size,
+            pagenumber=page_number,
+        )
+        response = client.unwrap(result).to_dict()
     except PolarionNotFoundError as exc:
         raise ValueError(
             f"No enum options for field '{field_id}' on {type_label} type "

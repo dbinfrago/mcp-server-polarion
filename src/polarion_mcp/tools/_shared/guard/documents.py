@@ -7,6 +7,14 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 
+from polarion_rest_api_client.open_api_client.api.document_attachments import (
+    get_document_attachments,
+)
+from polarion_rest_api_client.open_api_client.api.work_items import (
+    get_work_items,
+)
+from polarion_rest_api_client.open_api_client.models import SparseFields
+
 from polarion_mcp.core.client import PolarionClient
 from polarion_mcp.tools._shared.cache import (
     get_document_type_custom_keys,
@@ -22,7 +30,7 @@ from polarion_mcp.tools._shared.guard._attachment_refs import (
     guard_attachment_refs_many,
 )
 from polarion_mcp.tools._shared.guard._custom_keys import check_custom_keys
-from polarion_mcp.tools._shared.guard._http import guarded_pages
+from polarion_mcp.tools._shared.guard._http import GUARD_PAGE_SIZE, guarded_pages
 from polarion_mcp.tools._shared.guard.enums import (
     check_custom_field_enum_values,
     check_enum,
@@ -64,16 +72,27 @@ async def _fetch_document_type_custom_keys(
     when empty so no-customs type fail closed without re-probe. Headingless
     documents invisible to this sample.
     """
-    path = f"/projects/{encode_path_segment(project_id)}/workitems"
-    base_params: dict[str, str | int] = {
-        "query": one_heading_per_document_sql(project_id),
-        "include": "module",
-        "fields[workitems]": "module",
-        "fields[documents]": DOCUMENT_DETAIL_FIELDS,
-    }
+    query = one_heading_per_document_sql(project_id)
+    fields = SparseFields.from_dict(
+        {
+            "fields[workitems]": "module",
+            "fields[documents]": DOCUMENT_DETAIL_FIELDS,
+        }
+    )
     by_type: dict[str, set[str]] = {}
     async for _data, response in guarded_pages(
-        client, path, base_params, what="custom_fields keys", project_id=project_id
+        client,
+        lambda page: get_work_items.asyncio_detailed(
+            encode_path_segment(project_id),
+            client=client.api,
+            fields=fields,
+            include="module",
+            query=query,
+            pagesize=GUARD_PAGE_SIZE,
+            pagenumber=page,
+        ),
+        what="custom_fields keys",
+        project_id=project_id,
     ):
         included = response.get("included", [])
         if not isinstance(included, list):
@@ -151,17 +170,19 @@ async def _guard_document_attachment_refs(  # noqa: PLR0913
     htmls: Iterable[str],
     what: str,
 ) -> None:
-    path = (
-        f"/projects/{encode_path_segment(project_id)}"
-        f"/spaces/{encode_path_segment(space_id)}"
-        f"/documents/{encode_path_segment(document_name)}"
-        "/attachments"
-    )
+    fields = SparseFields.from_dict({"fields[document_attachments]": "@basic"})
     await guard_attachment_refs_many(
         client,
         htmls,
-        path=path,
-        resource_type="document_attachments",
+        fetch=lambda page: get_document_attachments.asyncio_detailed(
+            encode_path_segment(project_id),
+            encode_path_segment(space_id),
+            encode_path_segment(document_name),
+            client=client.api,
+            fields=fields,
+            pagesize=GUARD_PAGE_SIZE,
+            pagenumber=page,
+        ),
         expected_scheme=DOCUMENT_ATTACHMENT_SCHEME,
         list_tool="list_document_attachments",
         what=what,

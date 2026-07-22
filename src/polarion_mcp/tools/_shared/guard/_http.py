@@ -1,14 +1,17 @@
 # Copyright DB InfraGO AG and contributors
 # SPDX-License-Identifier: MIT
 
-"""Request-layer building blocks for guard submodules: fail-closed GET
-translation + page iteration, kept orthogonal — call sites compose only
-what their error semantics need.
+"""Request-layer building blocks for guard submodules: fail-closed response
+translation + page iteration over typed endpoint calls, kept orthogonal —
+call sites compose only what their error semantics need.
 """
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
+from typing import Protocol
+
+from polarion_rest_api_client.open_api_client.types import Response
 
 from polarion_mcp.core.client import PolarionClient
 from polarion_mcp.core.exceptions import (
@@ -24,6 +27,17 @@ from polarion_mcp.tools._shared.guard._errors import (
 GUARD_PAGE_SIZE: int = 100
 
 
+class ToDict(Protocol):
+    """Any typed JSON:API response model — all expose ``to_dict()``."""
+
+    def to_dict(self) -> dict[str, object]: ...
+
+
+# Guard fetches are bound endpoint calls: paged variants take a page number
+# (only that varies across a scan); project/ids/query/fields are closed over
+# by the caller. Signatures below spell out the Callable inline.
+
+
 def _translate_error(
     exc: PolarionError, what: str, project_id: str
 ) -> PermissionError | RuntimeError:
@@ -35,47 +49,41 @@ def _translate_error(
     return unreachable_write_block(what, project_id, exc)
 
 
-async def guarded_get(
+async def guarded_get[ResponseT: ToDict](
     client: PolarionClient,
-    path: str,
-    params: dict[str, str | int],
+    fetch: Callable[[], Awaitable[Response[ResponseT]]],
     *,
     what: str,
     project_id: str,
 ) -> dict[str, object]:
-    """GET with fail-closed translation (auth → ``PermissionError``, else
-    ``RuntimeError``). 404 always re-raise — meaning is per-call-site
-    (defer, map to ``ValueError``, ...), every caller handle it locally.
+    """Run a typed endpoint call with fail-closed translation (auth →
+    ``PermissionError``, else ``RuntimeError``), returning the JSON:API dict.
+    404 always re-raise — meaning is per-call-site (defer, map to
+    ``ValueError``, ...), every caller handle it locally.
     """
     try:
-        return await client.get(path, params=params)
+        parsed = client.unwrap(await fetch())
     except PolarionNotFoundError:
         raise
     except PolarionError as exc:
         raise _translate_error(exc, what, project_id) from exc
+    return parsed.to_dict()
 
 
-async def paged_responses(
+async def paged_responses[ResponseT: ToDict](
     client: PolarionClient,
-    path: str,
-    base_params: dict[str, str | int],
+    fetch: Callable[[int], Awaitable[Response[ResponseT]]],
 ) -> AsyncIterator[tuple[list[object], dict[str, object]]]:
     """Yield each page as ``(data, response)`` — ``data`` narrowed to list,
     ``response`` kept whole for ``included`` readers; stop on non-list
     ``data`` or short page. No error translation — compose with
-    :func:`guarded_pages` for fail-closed semantics. ``page[size]`` forced
-    to ``GUARD_PAGE_SIZE`` because short-page stop compare against it.
+    :func:`guarded_pages` for fail-closed semantics. ``fetch`` must request
+    ``GUARD_PAGE_SIZE`` items per page because the short-page stop compares
+    against it.
     """
     page_number = 1
     while True:
-        response = await client.get(
-            path,
-            params={
-                **base_params,
-                "page[size]": GUARD_PAGE_SIZE,
-                "page[number]": page_number,
-            },
-        )
+        response = client.unwrap(await fetch(page_number)).to_dict()
         data = response.get("data", [])
         if not isinstance(data, list):
             return
@@ -86,10 +94,9 @@ async def paged_responses(
         page_number += 1
 
 
-async def guarded_pages(
+async def guarded_pages[ResponseT: ToDict](
     client: PolarionClient,
-    path: str,
-    base_params: dict[str, str | int],
+    fetch: Callable[[int], Awaitable[Response[ResponseT]]],
     *,
     what: str,
     project_id: str,
@@ -99,7 +106,7 @@ async def guarded_pages(
     sampling has no per-site 404 semantics to preserve.
     """
     try:
-        async for page in paged_responses(client, path, base_params):
+        async for page in paged_responses(client, fetch):
             yield page
     except PolarionError as exc:
         raise _translate_error(exc, what, project_id) from exc

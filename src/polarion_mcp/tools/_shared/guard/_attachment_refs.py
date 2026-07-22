@@ -9,13 +9,14 @@ false-accept deletion.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Awaitable, Callable, Iterable
 from urllib.parse import unquote
 
 from bs4 import BeautifulSoup
+from polarion_rest_api_client.open_api_client.types import Response
 
 from polarion_mcp.core.client import PolarionClient
-from polarion_mcp.tools._shared.guard._http import guarded_pages
+from polarion_mcp.tools._shared.guard._http import ToDict, guarded_pages
 from polarion_mcp.tools._shared.helpers import format_option_list
 
 # Single source for body schemes -- domain wrappers import, no per-module
@@ -109,21 +110,20 @@ def check_refs_against_ids(
         )
 
 
-async def fetch_attachment_ids(
+async def fetch_attachment_ids[ResponseT: ToDict](
     client: PolarionClient,
-    path: str,
-    resource_type: str,
+    fetch: Callable[[int], Awaitable[Response[ResponseT]]],
     *,
     what: str,
     project_id: str,
 ) -> frozenset[str]:
     """Live short-id set for one resource's attachments via ``guarded_pages``
-    (fail closed); ``@basic`` fieldset.
+    (fail closed); caller supplies the paged endpoint fetch (``@basic``
+    fieldset baked into the endpoint call).
     """
-    base_params: dict[str, str | int] = {f"fields[{resource_type}]": "@basic"}
     ids: set[str] = set()
     async for data, _response in guarded_pages(
-        client, path, base_params, what=what, project_id=project_id
+        client, fetch, what=what, project_id=project_id
     ):
         for entry in data:
             if not isinstance(entry, dict):
@@ -137,12 +137,11 @@ async def fetch_attachment_ids(
     return frozenset(ids)
 
 
-async def guard_attachment_refs_many(  # noqa: PLR0913
+async def guard_attachment_refs_many[ResponseT: ToDict](  # noqa: PLR0913
     client: PolarionClient,
     htmls: Iterable[str],
     *,
-    path: str,
-    resource_type: str,
+    fetch: Callable[[int], Awaitable[Response[ResponseT]]],
     expected_scheme: str,
     list_tool: str,
     what: str,
@@ -152,7 +151,7 @@ async def guard_attachment_refs_many(  # noqa: PLR0913
     resource's scheme. One GET total, not per html -- single update call
     pass ``[html]``; comment batch passes the whole set, guarded as one
     union. Both domain axes share this -- only
-    path/resource_type/expected_scheme/list_tool differ.
+    fetch/expected_scheme/list_tool differ.
     """
     refs = [ref for html in htmls for ref in extract_scheme_refs(html)]
     if not refs:
@@ -162,7 +161,7 @@ async def guard_attachment_refs_many(  # noqa: PLR0913
     _reject_wrong_scheme(refs, expected_scheme=expected_scheme, what=what)
 
     valid_ids = await fetch_attachment_ids(
-        client, path, resource_type, what=what, project_id=project_id
+        client, fetch, what=what, project_id=project_id
     )
     check_refs_against_ids(
         refs,

@@ -30,13 +30,14 @@ classifiers = [
 ]
 requires-python = ">=3.13"
 dependencies = [
-    "fastmcp==3.4.3",
-    "httpx==0.28.1",
-    "beautifulsoup4==4.15.0",
-    "pydantic==2.13.4",
-    "pydantic-settings==2.14.2",
-    "markdownify==1.2.3",
-    "markdown-it-py==4.2.0",
+    "fastmcp>=3.4.3",
+    "httpx>=0.28.1",
+    "beautifulsoup4>=4.15.0",
+    "pydantic>=2.13.4",
+    "pydantic-settings>=2.14.2",
+    "markdownify>=1.2.3",
+    "markdown-it-py>=4.2.0",
+    "polarion-rest-api-client>=2.2.0",
 ]
 
 [project.urls]

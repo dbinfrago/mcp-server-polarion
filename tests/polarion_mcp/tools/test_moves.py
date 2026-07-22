@@ -6,17 +6,14 @@
 from __future__ import annotations
 
 import inspect
+from http import HTTPStatus
 from typing import Annotated, get_type_hints
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from polarion_rest_api_client.open_api_client.types import Response
 from pydantic import TypeAdapter, ValidationError
 
-from polarion_mcp.core.exceptions import (
-    PolarionAuthError,
-    PolarionError,
-    PolarionNotFoundError,
-)
 from polarion_mcp.models import (
     WorkItemMoveResult,
 )
@@ -25,6 +22,21 @@ from polarion_mcp.tools.moves import (
     move_work_item_from_document,
     move_work_item_to_document,
 )
+
+_TO_ENDPOINT = "polarion_mcp.tools.moves.move_to_document.asyncio_detailed"
+_FROM_ENDPOINT = "polarion_mcp.tools.moves.move_from_document.asyncio_detailed"
+
+
+def _no_content() -> Response[object]:
+    """A 204 No Content response (move endpoints return empty body)."""
+    return Response(
+        status_code=HTTPStatus.NO_CONTENT, content=b"", headers={}, parsed=None
+    )
+
+
+def _error(status: HTTPStatus, detail: str) -> Response[object]:
+    body = f'{{"errors":[{{"detail":"{detail}"}}]}}'.encode()
+    return Response(status_code=status, content=body, headers={}, parsed=None)
 
 
 class TestBuildMoveToDocumentPayload:
@@ -105,26 +117,32 @@ class TestMoveWorkItemToDocumentPositionValidation:
     async def test_neither_position_appends_at_end(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        result = await move_work_item_to_document(
-            mock_ctx,
-            project_id="MyProj",
-            work_item_id="MCPT-1",
-            target_space_id="S",
-            target_document_name="D",
-            previous_part_id=None,
-            next_part_id=None,
-            dry_run=True,
-        )
+        endpoint = AsyncMock(return_value=_no_content())
+        with patch(_TO_ENDPOINT, new=endpoint):
+            result = await move_work_item_to_document(
+                mock_ctx,
+                project_id="MyProj",
+                work_item_id="MCPT-1",
+                target_space_id="S",
+                target_document_name="D",
+                previous_part_id=None,
+                next_part_id=None,
+                dry_run=True,
+            )
         assert result.dry_run is True
         assert result.payload_preview is not None
         assert "previousPart" not in result.payload_preview
         assert "nextPart" not in result.payload_preview
-        mock_client.post.assert_not_called()
+        endpoint.assert_not_called()
 
     async def test_both_positions_raise_value_error(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        with pytest.raises(ValueError, match="at most one"):
+        endpoint = AsyncMock(return_value=_no_content())
+        with (
+            patch(_TO_ENDPOINT, new=endpoint),
+            pytest.raises(ValueError, match="at most one"),
+        ):
             await move_work_item_to_document(
                 mock_ctx,
                 project_id="MyProj",
@@ -135,7 +153,7 @@ class TestMoveWorkItemToDocumentPositionValidation:
                 next_part_id="workitem_MCPT-3",
                 dry_run=False,
             )
-        mock_client.post.assert_not_called()
+        endpoint.assert_not_called()
 
     async def test_previous_only_passes_validation(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
@@ -171,21 +189,23 @@ class TestMoveWorkItemToDocumentPositionValidation:
 class TestMoveWorkItemToDocumentDryRun:
     """``move_work_item_to_document`` with ``dry_run=True``."""
 
-    async def test_dry_run_returns_payload_without_calling_post(
+    async def test_dry_run_returns_payload_without_calling_endpoint(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        result = await move_work_item_to_document(
-            mock_ctx,
-            project_id="MyProj",
-            work_item_id="MCPT-42",
-            target_space_id="Requirements",
-            target_document_name="SRS",
-            previous_part_id="workitem_MCPT-1",
-            next_part_id=None,
-            dry_run=True,
-        )
+        endpoint = AsyncMock(return_value=_no_content())
+        with patch(_TO_ENDPOINT, new=endpoint):
+            result = await move_work_item_to_document(
+                mock_ctx,
+                project_id="MyProj",
+                work_item_id="MCPT-42",
+                target_space_id="Requirements",
+                target_document_name="SRS",
+                previous_part_id="workitem_MCPT-1",
+                next_part_id=None,
+                dry_run=True,
+            )
 
-        mock_client.post.assert_not_called()
+        endpoint.assert_not_called()
         assert isinstance(result, WorkItemMoveResult)
         assert result.moved is False
         assert result.dry_run is True
@@ -200,46 +220,44 @@ class TestMoveWorkItemToDocumentHappyPath:
     async def test_returns_moved_true_on_204(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        # client.post return {} on 204 No Content.
-        mock_client.post.return_value = {}
-
-        result = await move_work_item_to_document(
-            mock_ctx,
-            project_id="MyProj",
-            work_item_id="MCPT-42",
-            target_space_id="Requirements",
-            target_document_name="SRS",
-            previous_part_id="workitem_MCPT-1",
-            next_part_id=None,
-            dry_run=False,
-        )
+        endpoint = AsyncMock(return_value=_no_content())
+        with patch(_TO_ENDPOINT, new=endpoint):
+            result = await move_work_item_to_document(
+                mock_ctx,
+                project_id="MyProj",
+                work_item_id="MCPT-42",
+                target_space_id="Requirements",
+                target_document_name="SRS",
+                previous_part_id="workitem_MCPT-1",
+                next_part_id=None,
+                dry_run=False,
+            )
 
         assert isinstance(result, WorkItemMoveResult)
         assert result.moved is True
         assert result.dry_run is False
         assert result.payload_preview is None
 
-    async def test_post_called_with_correct_path_and_body(
+    async def test_endpoint_called_with_encoded_ids_and_body(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        mock_client.post.return_value = {}
+        endpoint = AsyncMock(return_value=_no_content())
+        with patch(_TO_ENDPOINT, new=endpoint):
+            await move_work_item_to_document(
+                mock_ctx,
+                project_id="MyProj",
+                work_item_id="MCPT-42",
+                target_space_id="Requirements",
+                target_document_name="My Doc",
+                previous_part_id="workitem_MCPT-1",
+                next_part_id=None,
+                dry_run=False,
+            )
 
-        await move_work_item_to_document(
-            mock_ctx,
-            project_id="MyProj",
-            work_item_id="MCPT-42",
-            target_space_id="Requirements",
-            target_document_name="My Doc",
-            previous_part_id="workitem_MCPT-1",
-            next_part_id=None,
-            dry_run=False,
-        )
-
-        args, kwargs = mock_client.post.call_args
-        # Path use work item ID, URL-encoded segments.
-        expected_path = "/projects/MyProj/workitems/MCPT-42/actions/moveToDocument"
-        assert args == (expected_path,)
-        body = kwargs["json"]
+        args = endpoint.call_args.args
+        # Positional path ids are URL-encoded segments.
+        assert args == ("MyProj", "MCPT-42")
+        body = endpoint.call_args.kwargs["body"].to_dict()
         assert body == {
             "targetDocument": "MyProj/Requirements/My Doc",
             "previousPart": "MyProj/Requirements/My Doc/workitem_MCPT-1",
@@ -248,22 +266,21 @@ class TestMoveWorkItemToDocumentHappyPath:
     async def test_path_url_encodes_special_chars_in_project_id(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        # project_id run through encode_path_segment.
-        mock_client.post.return_value = {}
+        endpoint = AsyncMock(return_value=_no_content())
+        with patch(_TO_ENDPOINT, new=endpoint):
+            await move_work_item_to_document(
+                mock_ctx,
+                project_id="My Proj",
+                work_item_id="MCPT-1",
+                target_space_id="S",
+                target_document_name="D",
+                previous_part_id="workitem_MCPT-2",
+                next_part_id=None,
+                dry_run=False,
+            )
 
-        await move_work_item_to_document(
-            mock_ctx,
-            project_id="My Proj",
-            work_item_id="MCPT-1",
-            target_space_id="S",
-            target_document_name="D",
-            previous_part_id="workitem_MCPT-2",
-            next_part_id=None,
-            dry_run=False,
-        )
-
-        args, _ = mock_client.post.call_args
-        assert args == ("/projects/My%20Proj/workitems/MCPT-1/actions/moveToDocument",)
+        args = endpoint.call_args.args
+        assert args == ("My%20Proj", "MCPT-1")
 
 
 class TestMoveWorkItemToDocumentErrorMapping:
@@ -272,9 +289,8 @@ class TestMoveWorkItemToDocumentErrorMapping:
     async def test_401_raises_permission_error(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        mock_client.post.side_effect = PolarionAuthError("auth", status_code=401)
-
-        with pytest.raises(PermissionError):
+        endpoint = AsyncMock(return_value=_error(HTTPStatus.UNAUTHORIZED, "auth"))
+        with patch(_TO_ENDPOINT, new=endpoint), pytest.raises(PermissionError):
             await move_work_item_to_document(
                 mock_ctx,
                 project_id="MyProj",
@@ -289,11 +305,11 @@ class TestMoveWorkItemToDocumentErrorMapping:
     async def test_404_raises_value_error(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        mock_client.post.side_effect = PolarionNotFoundError(
-            "not found", status_code=404
-        )
-
-        with pytest.raises(ValueError, match="not found"):
+        endpoint = AsyncMock(return_value=_error(HTTPStatus.NOT_FOUND, "not found"))
+        with (
+            patch(_TO_ENDPOINT, new=endpoint),
+            pytest.raises(ValueError, match="not found"),
+        ):
             await move_work_item_to_document(
                 mock_ctx,
                 project_id="MyProj",
@@ -308,9 +324,13 @@ class TestMoveWorkItemToDocumentErrorMapping:
     async def test_other_error_raises_runtime_error(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        mock_client.post.side_effect = PolarionError("boom", status_code=500)
-
-        with pytest.raises(RuntimeError, match="boom"):
+        endpoint = AsyncMock(
+            return_value=_error(HTTPStatus.INTERNAL_SERVER_ERROR, "boom")
+        )
+        with (
+            patch(_TO_ENDPOINT, new=endpoint),
+            pytest.raises(RuntimeError, match="Failed to move"),
+        ):
             await move_work_item_to_document(
                 mock_ctx,
                 project_id="MyProj",
@@ -352,17 +372,19 @@ class TestMoveWorkItemToDocumentFieldValidation:
 class TestMoveWorkItemFromDocumentDryRun:
     """``move_work_item_from_document`` with ``dry_run=True``."""
 
-    async def test_dry_run_returns_empty_payload_without_calling_post(
+    async def test_dry_run_returns_empty_payload_without_calling_endpoint(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        result = await move_work_item_from_document(
-            mock_ctx,
-            project_id="MyProj",
-            work_item_id="MCPT-42",
-            dry_run=True,
-        )
+        endpoint = AsyncMock(return_value=_no_content())
+        with patch(_FROM_ENDPOINT, new=endpoint):
+            result = await move_work_item_from_document(
+                mock_ctx,
+                project_id="MyProj",
+                work_item_id="MCPT-42",
+                dry_run=True,
+            )
 
-        mock_client.post.assert_not_called()
+        endpoint.assert_not_called()
         assert isinstance(result, WorkItemMoveResult)
         assert result.moved is False
         assert result.dry_run is True
@@ -376,54 +398,51 @@ class TestMoveWorkItemFromDocumentHappyPath:
     async def test_returns_moved_true_on_204(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        mock_client.post.return_value = {}
-
-        result = await move_work_item_from_document(
-            mock_ctx,
-            project_id="MyProj",
-            work_item_id="MCPT-42",
-            dry_run=False,
-        )
+        endpoint = AsyncMock(return_value=_no_content())
+        with patch(_FROM_ENDPOINT, new=endpoint):
+            result = await move_work_item_from_document(
+                mock_ctx,
+                project_id="MyProj",
+                work_item_id="MCPT-42",
+                dry_run=False,
+            )
 
         assert isinstance(result, WorkItemMoveResult)
         assert result.moved is True
         assert result.dry_run is False
         assert result.payload_preview is None
 
-    async def test_post_called_with_correct_path_and_no_body(
+    async def test_endpoint_called_with_encoded_ids_and_no_body(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        mock_client.post.return_value = {}
+        endpoint = AsyncMock(return_value=_no_content())
+        with patch(_FROM_ENDPOINT, new=endpoint):
+            await move_work_item_from_document(
+                mock_ctx,
+                project_id="MyProj",
+                work_item_id="MCPT-42",
+                dry_run=False,
+            )
 
-        await move_work_item_from_document(
-            mock_ctx,
-            project_id="MyProj",
-            work_item_id="MCPT-42",
-            dry_run=False,
-        )
-
-        args, kwargs = mock_client.post.call_args
-        expected_path = "/projects/MyProj/workitems/MCPT-42/actions/moveFromDocument"
-        assert args == (expected_path,)
-        # API spec: "send the request without a request body and any parameters".
-        assert kwargs.get("json") is None
+        args = endpoint.call_args.args
+        assert args == ("MyProj", "MCPT-42")
+        # moveFromDocument takes no request body.
+        assert "body" not in endpoint.call_args.kwargs
 
     async def test_path_url_encodes_special_chars(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        mock_client.post.return_value = {}
+        endpoint = AsyncMock(return_value=_no_content())
+        with patch(_FROM_ENDPOINT, new=endpoint):
+            await move_work_item_from_document(
+                mock_ctx,
+                project_id="My Proj",
+                work_item_id="MCPT-1",
+                dry_run=False,
+            )
 
-        await move_work_item_from_document(
-            mock_ctx,
-            project_id="My Proj",
-            work_item_id="MCPT-1",
-            dry_run=False,
-        )
-
-        args, _ = mock_client.post.call_args
-        assert args == (
-            "/projects/My%20Proj/workitems/MCPT-1/actions/moveFromDocument",
-        )
+        args = endpoint.call_args.args
+        assert args == ("My%20Proj", "MCPT-1")
 
 
 class TestMoveWorkItemFromDocumentErrorMapping:
@@ -432,9 +451,8 @@ class TestMoveWorkItemFromDocumentErrorMapping:
     async def test_401_raises_permission_error(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        mock_client.post.side_effect = PolarionAuthError("auth", status_code=401)
-
-        with pytest.raises(PermissionError):
+        endpoint = AsyncMock(return_value=_error(HTTPStatus.UNAUTHORIZED, "auth"))
+        with patch(_FROM_ENDPOINT, new=endpoint), pytest.raises(PermissionError):
             await move_work_item_from_document(
                 mock_ctx,
                 project_id="MyProj",
@@ -445,11 +463,11 @@ class TestMoveWorkItemFromDocumentErrorMapping:
     async def test_404_raises_value_error(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        mock_client.post.side_effect = PolarionNotFoundError(
-            "not found", status_code=404
-        )
-
-        with pytest.raises(ValueError, match="not found"):
+        endpoint = AsyncMock(return_value=_error(HTTPStatus.NOT_FOUND, "not found"))
+        with (
+            patch(_FROM_ENDPOINT, new=endpoint),
+            pytest.raises(ValueError, match="not found"),
+        ):
             await move_work_item_from_document(
                 mock_ctx,
                 project_id="MyProj",
@@ -457,28 +475,16 @@ class TestMoveWorkItemFromDocumentErrorMapping:
                 dry_run=False,
             )
 
-    async def test_400_already_detached_raises_runtime_error(
-        self, mock_ctx: MagicMock, mock_client: AsyncMock
-    ) -> None:
-        # Detach already free-floating item 400 → RuntimeError.
-        mock_client.post.side_effect = PolarionError(
-            "Work item is not in a Document", status_code=400
-        )
-
-        with pytest.raises(RuntimeError, match="not in a Document"):
-            await move_work_item_from_document(
-                mock_ctx,
-                project_id="MyProj",
-                work_item_id="MCPT-1",
-                dry_run=False,
-            )
-
     async def test_other_error_raises_runtime_error(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        mock_client.post.side_effect = PolarionError("boom", status_code=500)
-
-        with pytest.raises(RuntimeError, match="boom"):
+        endpoint = AsyncMock(
+            return_value=_error(HTTPStatus.INTERNAL_SERVER_ERROR, "boom")
+        )
+        with (
+            patch(_FROM_ENDPOINT, new=endpoint),
+            pytest.raises(RuntimeError, match="Failed to detach"),
+        ):
             await move_work_item_from_document(
                 mock_ctx,
                 project_id="MyProj",

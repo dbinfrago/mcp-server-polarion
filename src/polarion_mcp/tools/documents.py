@@ -9,9 +9,29 @@ import logging
 import re
 from dataclasses import dataclass
 from typing import Final, Literal, cast
-from urllib.parse import urlencode
 
 from fastmcp import Context
+from polarion_rest_api_client.open_api_client.api.document_parts import (
+    get_document_parts,
+)
+from polarion_rest_api_client.open_api_client.api.documents import (
+    copy_document as copy_document_endpoint,
+)
+from polarion_rest_api_client.open_api_client.api.documents import (
+    get_document as get_document_endpoint,
+)
+from polarion_rest_api_client.open_api_client.api.documents import (
+    patch_document,
+    post_documents,
+)
+from polarion_rest_api_client.open_api_client.api.work_items import get_work_items
+from polarion_rest_api_client.open_api_client.models import (
+    CopyDocumentRequestBody,
+    DocumentsListPostRequest,
+    DocumentsSinglePatchRequest,
+    SparseFields,
+)
+from polarion_rest_api_client.open_api_client.types import UNSET
 from pydantic import Field
 
 from polarion_mcp.core.client import PolarionClient
@@ -350,24 +370,30 @@ async def _discover_documents(
     if cached is not None:
         return cached
 
-    base_params: dict[str, str | int] = {
-        "fields[workitems]": "module",
-        "include": "module,module.author,module.updatedBy",
-        "fields[documents]": "type,status,updated,author,updatedBy",
-        "fields[users]": "name",
-        "query": one_heading_per_document_sql(project_id),
-        "page[size]": DEFAULT_PAGE_SIZE,
-    }
+    fields = SparseFields.from_dict(
+        {
+            "fields[workitems]": "module",
+            "fields[documents]": "type,status,updated,author,updatedBy",
+            "fields[users]": "name",
+        }
+    )
+    query = one_heading_per_document_sql(project_id)
 
     documents: dict[tuple[str, str], _DocumentMeta] = {}
     user_names: dict[str, str] = {}
     page_number = 1
 
     while True:
-        response = await client.get(
-            f"/projects/{encode_path_segment(project_id)}/workitems",
-            params={**base_params, "page[number]": page_number},
+        result = await get_work_items.asyncio_detailed(
+            encode_path_segment(project_id),
+            client=client.api,
+            fields=fields,
+            include="module,module.author,module.updatedBy",
+            query=query,
+            pagesize=DEFAULT_PAGE_SIZE,
+            pagenumber=page_number,
         )
+        response = client.unwrap(result).to_dict()
         data = response.get("data", [])
         if not isinstance(data, list) or not data:
             break
@@ -629,22 +655,23 @@ async def get_document(
     Never feed back a blanked (flag=False) body.
     """
     client = get_client(ctx)
-    path = (
-        f"/projects/{encode_path_segment(project_id)}"
-        f"/spaces/{encode_path_segment(space_id)}"
-        f"/documents/{encode_path_segment(document_name)}"
-    )
 
     # ``@all`` token: explicit field list silently drop inline customs here.
     try:
-        response = await client.get(
-            path,
-            params={
-                "fields[documents]": DOCUMENT_DETAIL_FIELDS,
-                "include": "author,updatedBy",
-                "fields[users]": "name",
-            },
+        result = await get_document_endpoint.asyncio_detailed(
+            encode_path_segment(project_id),
+            encode_path_segment(space_id),
+            encode_path_segment(document_name),
+            client=client.api,
+            fields=SparseFields.from_dict(
+                {
+                    "fields[documents]": DOCUMENT_DETAIL_FIELDS,
+                    "fields[users]": "name",
+                }
+            ),
+            include="author,updatedBy",
         )
+        response = client.unwrap(result).to_dict()
     except PolarionNotFoundError as exc:
         raise ValueError(
             f"Document '{document_name}' not found in space "
@@ -713,24 +740,25 @@ async def read_document_parts(  # noqa: PLR0913
     for a document's work items use list_work_items.
     """
     client = get_client(ctx)
-    path = (
-        f"/projects/{encode_path_segment(project_id)}"
-        f"/spaces/{encode_path_segment(space_id)}"
-        f"/documents/{encode_path_segment(document_name)}/parts"
-    )
 
     try:
-        response = await client.get(
-            path,
-            params={
-                "fields[document_parts]": "@all",
-                # Narrow workitem fields — ``@all`` ship unused inline customs.
-                "fields[workitems]": WORK_ITEM_PART_FIELDS,
-                "include": "workItem",
-                "page[size]": page_size,
-                "page[number]": page_number,
-            },
+        result = await get_document_parts.asyncio_detailed(
+            encode_path_segment(project_id),
+            encode_path_segment(space_id),
+            encode_path_segment(document_name),
+            client=client.api,
+            fields=SparseFields.from_dict(
+                {
+                    "fields[document_parts]": "@all",
+                    # Narrow workitem fields — ``@all`` ship unused inline customs.
+                    "fields[workitems]": WORK_ITEM_PART_FIELDS,
+                }
+            ),
+            include="workItem",
+            pagesize=page_size,
+            pagenumber=page_number,
         )
+        response = client.unwrap(result).to_dict()
     except PolarionNotFoundError as exc:
         raise ValueError(
             f"Document '{document_name}' not found in space "
@@ -808,13 +836,15 @@ async def _resolve_document_type(
     """Resolve the ``type`` axis the custom-field guard key on. Run on dry_run
     too, so preview raise same not-found / auth errors as real write.
     """
-    path = (
-        f"/projects/{encode_path_segment(project_id)}"
-        f"/spaces/{encode_path_segment(space_id)}"
-        f"/documents/{encode_path_segment(document_name)}"
-    )
     try:
-        response = await client.get(path, params={"fields[documents]": "type"})
+        result = await get_document_endpoint.asyncio_detailed(
+            encode_path_segment(project_id),
+            encode_path_segment(space_id),
+            encode_path_segment(document_name),
+            client=client.api,
+            fields=SparseFields.from_dict({"fields[documents]": "type"}),
+        )
+        response = client.unwrap(result).to_dict()
     except PolarionNotFoundError as exc:
         raise ValueError(
             f"Document '{document_name}' not found in space '{space_id}' of project "
@@ -1007,18 +1037,18 @@ async def update_document(  # noqa: PLR0913
             payload_preview=payload,
         )
 
-    base_path = (
-        f"/projects/{encode_path_segment(project_id)}"
-        f"/spaces/{encode_path_segment(space_id)}"
-        f"/documents/{encode_path_segment(document_name)}"
-    )
-    query_params: dict[str, str] = {}
-    if workflow_action:
-        query_params["workflowAction"] = workflow_action
-    patch_path = f"{base_path}?{urlencode(query_params)}" if query_params else base_path
-
     try:
-        await client.patch(patch_path, json=cast(dict[str, object], payload))
+        result = await patch_document.asyncio_detailed(
+            encode_path_segment(project_id),
+            encode_path_segment(space_id),
+            encode_path_segment(document_name),
+            client=client.api,
+            body=DocumentsSinglePatchRequest.from_dict(
+                cast(dict[str, object], payload)
+            ),
+            workflow_action=workflow_action if workflow_action else UNSET,
+        )
+        client.check(result)
     except PolarionAuthError as exc:
         raise PermissionError(
             "Cannot update document -- check your POLARION_PAT permissions."
@@ -1158,12 +1188,14 @@ async def create_document(  # noqa: PLR0913
             payload_preview=payload,
         )
 
-    path = (
-        f"/projects/{encode_path_segment(project_id)}"
-        f"/spaces/{encode_path_segment(space_id)}/documents"
-    )
     try:
-        response = await client.post(path, json=cast(dict[str, object], payload))
+        result = await post_documents.asyncio_detailed(
+            encode_path_segment(project_id),
+            encode_path_segment(space_id),
+            client=client.api,
+            body=DocumentsListPostRequest.from_dict(cast(dict[str, object], payload)),
+        )
+        response = client.unwrap(result).to_dict()
     except PolarionAuthError as exc:
         raise PermissionError(
             "Cannot create document -- check your POLARION_PAT permissions."
@@ -1283,15 +1315,16 @@ async def copy_document(  # noqa: PLR0913
             payload_preview=preview,
         )
 
-    path = (
-        f"/projects/{encode_path_segment(project_id)}"
-        f"/spaces/{encode_path_segment(space_id)}"
-        f"/documents/{encode_path_segment(document_name)}/actions/copy"
-    )
-    if revision:
-        path = f"{path}?{urlencode({'revision': revision})}"
     try:
-        response = await client.post(path, json=cast(dict[str, object], payload))
+        result = await copy_document_endpoint.asyncio_detailed(
+            encode_path_segment(project_id),
+            encode_path_segment(space_id),
+            encode_path_segment(document_name),
+            client=client.api,
+            body=CopyDocumentRequestBody.from_dict(cast(dict[str, object], payload)),
+            revision=revision if revision else UNSET,
+        )
+        response = client.unwrap(result).to_dict()
     except PolarionAuthError as exc:
         raise PermissionError(
             "Cannot copy document -- check your POLARION_PAT permissions."

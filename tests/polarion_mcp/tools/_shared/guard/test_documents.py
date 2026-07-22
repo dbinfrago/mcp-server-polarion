@@ -5,15 +5,17 @@
 
 from __future__ import annotations
 
-from unittest.mock import AsyncMock
+from http import HTTPStatus
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-
-from polarion_mcp.core.exceptions import (
-    PolarionAuthError,
-    PolarionError,
-    PolarionNotFoundError,
+from polarion_rest_api_client.open_api_client.models import (
+    DocumentAttachmentsListGetResponse,
+    EnumOptionsActionResponseBody,
+    WorkitemsListGetResponse,
 )
+from polarion_rest_api_client.open_api_client.types import Response
+
 from polarion_mcp.tools._shared import cache as cache_mod
 from polarion_mcp.tools._shared.cache import (
     store_document_type_custom_keys,
@@ -32,24 +34,85 @@ from tests.polarion_mcp.tools._shared.guard._builders import (
     enum_response,
 )
 
+_DOCUMENT_ENUM_ENDPOINT = (
+    "polarion_mcp.tools._shared.guard.enums."
+    "get_available_enum_options_for_document_type.asyncio_detailed"
+)
+_WORKITEMS_ENDPOINT = (
+    "polarion_mcp.tools._shared.guard.documents.get_work_items.asyncio_detailed"
+)
+_ATTACHMENTS_ENDPOINT = (
+    "polarion_mcp.tools._shared.guard.documents."
+    "get_document_attachments.asyncio_detailed"
+)
+
+
+def _ok[ModelT](model: ModelT) -> Response[ModelT]:
+    return Response(status_code=HTTPStatus.OK, content=b"", headers={}, parsed=model)
+
+
+def _error(status: HTTPStatus, detail: str) -> Response[object]:
+    return Response(
+        status_code=status,
+        content=f'{{"errors":[{{"detail":"{detail}"}}]}}'.encode(),
+        headers={},
+        parsed=None,
+    )
+
+
+def _enum_endpoint(ids: list[str]) -> AsyncMock:
+    model = EnumOptionsActionResponseBody.from_dict(enum_response(ids))
+    return AsyncMock(return_value=_ok(model))
+
+
+def _workitems_endpoint(body: dict[str, object]) -> AsyncMock:
+    return AsyncMock(return_value=_ok(WorkitemsListGetResponse.from_dict(body)))
+
+
+def _attachments_body(short_ids: list[str]) -> dict[str, object]:
+    body = attachments_response(short_ids, meta=False)
+    data = body["data"]
+    assert isinstance(data, list)
+    for entry in data:
+        assert isinstance(entry, dict)
+        entry["type"] = "document_attachments"
+    return body
+
+
+def _attachments_endpoint(short_ids: list[str]) -> AsyncMock:
+    model = DocumentAttachmentsListGetResponse.from_dict(_attachments_body(short_ids))
+    return AsyncMock(return_value=_ok(model))
+
+
+def _endpoint_error(status: HTTPStatus, detail: str) -> AsyncMock:
+    return AsyncMock(return_value=_error(status, detail))
+
+
+def _assert_no_client_get(mock_client: MagicMock) -> None:
+    assert not hasattr(mock_client, "get")
+
 
 class TestGuardDocumentEnums:
     """Validation of document type / status."""
 
-    async def test_listed_value_passes(self, mock_client: AsyncMock) -> None:
-        mock_client.get.return_value = enum_response(["systemRequirementSpecification"])
+    async def test_listed_value_passes(self, mock_client: MagicMock) -> None:
+        endpoint = _enum_endpoint(["systemRequirementSpecification"])
 
-        await guard_document_enums(
-            mock_client,
-            "P",
-            "systemRequirementSpecification",
-            type="systemRequirementSpecification",
-        )
+        with patch(_DOCUMENT_ENUM_ENDPOINT, new=endpoint):
+            await guard_document_enums(
+                mock_client,
+                "P",
+                "systemRequirementSpecification",
+                type="systemRequirementSpecification",
+            )
 
-    async def test_unlisted_value_raises(self, mock_client: AsyncMock) -> None:
-        mock_client.get.return_value = enum_response(["systemRequirementSpecification"])
+    async def test_unlisted_value_raises(self, mock_client: MagicMock) -> None:
+        endpoint = _enum_endpoint(["systemRequirementSpecification"])
 
-        with pytest.raises(ValueError) as exc:
+        with (
+            patch(_DOCUMENT_ENUM_ENDPOINT, new=endpoint),
+            pytest.raises(ValueError) as exc,
+        ):
             await guard_document_enums(
                 mock_client,
                 "P",
@@ -84,88 +147,97 @@ class TestGuardDocumentCustomFieldKeys:
     """Validation of ``custom_fields`` keys via the project-wide document sample."""
 
     async def test_no_custom_fields_short_circuits(
-        self, mock_client: AsyncMock
+        self, mock_client: MagicMock
     ) -> None:
-        await guard_document_custom_fields(mock_client, "P", "generic", {})
+        endpoint = AsyncMock()
 
-        mock_client.get.assert_not_awaited()
+        with patch(_WORKITEMS_ENDPOINT, new=endpoint):
+            await guard_document_custom_fields(mock_client, "P", "generic", {})
+
+        endpoint.assert_not_called()
+        _assert_no_client_get(mock_client)
 
     async def test_cached_schema_passes_without_sample(
-        self, mock_client: AsyncMock
+        self, mock_client: MagicMock
     ) -> None:
+        endpoint = AsyncMock()
         store_document_type_custom_keys("P", "generic", frozenset({"doc_risk"}))
 
-        await _check_document_custom_keys(mock_client, "P", "generic", {"doc_risk": 3})
+        with patch(_WORKITEMS_ENDPOINT, new=endpoint):
+            await _check_document_custom_keys(
+                mock_client, "P", "generic", {"doc_risk": 3}
+            )
 
-        mock_client.get.assert_not_awaited()
+        endpoint.assert_not_called()
+        _assert_no_client_get(mock_client)
 
     async def test_sample_primes_schema_and_passes(
-        self, mock_client: AsyncMock
+        self, mock_client: MagicMock
     ) -> None:
-        # Customs grouped per type across whole project in one GET.
-        mock_client.get.return_value = _docs_list(
-            ("generic", {"doc_risk": 3}),
-            ("generic", {"owner": "x"}),
-            ("systemReqSpecification", {"version": "1.0"}),
+        endpoint = _workitems_endpoint(
+            _docs_list(
+                ("generic", {"doc_risk": 3}),
+                ("generic", {"owner": "x"}),
+                ("systemReqSpecification", {"version": "1.0"}),
+            )
         )
 
-        await _check_document_custom_keys(
-            mock_client, "P", "generic", {"doc_risk": 9, "owner": "y"}
-        )
+        with patch(_WORKITEMS_ENDPOINT, new=endpoint):
+            await _check_document_custom_keys(
+                mock_client, "P", "generic", {"doc_risk": 9, "owner": "y"}
+            )
 
-        mock_client.get.assert_awaited_once()
-        params = mock_client.get.call_args.kwargs["params"]
-        path = mock_client.get.call_args.args[0]
-        assert path == "/projects/P/workitems"
-        # Heading-discovery SQL + include=module surface each doc type+customs.
-        assert params["query"].startswith("SQL:(")
-        assert params["include"] == "module"
-        assert params["fields[documents]"] == "@all"
-        # Every type schema stored from the one fetch.
+        endpoint.assert_awaited_once()
+        assert endpoint.call_args.args == ("P",)
+        kwargs = endpoint.call_args.kwargs
+        assert kwargs["query"].startswith("SQL:(")
+        assert kwargs["include"] == "module"
+        fields = kwargs["fields"].to_dict()
+        assert fields["fields[workitems]"] == "module"
+        assert fields["fields[documents]"] == "@all"
+        assert kwargs["pagesize"] == 100
+        assert kwargs["pagenumber"] == 1
         assert cache_mod._document_type_custom_key_cache.get(
             ("P", "systemReqSpecification")
         ) == frozenset({"version"})
 
     async def test_non_list_included_is_skipped_and_fails_closed(
-        self, mock_client: AsyncMock
+        self, mock_client: MagicMock
     ) -> None:
-        # Malformed page: ``included`` not a list -> no keys sampled ->
-        # empty schema refuse the write.
-        mock_client.get.return_value = {
-            "data": [{"type": "workitems"}],
-            "included": {"type": "documents"},
-        }
+        endpoint = _workitems_endpoint({"data": [{"type": "workitems"}]})
 
-        with pytest.raises(RuntimeError, match="Cannot verify custom_fields"):
+        with (
+            patch(_WORKITEMS_ENDPOINT, new=endpoint),
+            pytest.raises(RuntimeError, match="Cannot verify custom_fields"),
+        ):
             await _check_document_custom_keys(
                 mock_client, "P", "generic", {"doc_risk": 1}
             )
 
     async def test_non_document_included_entries_are_skipped(
-        self, mock_client: AsyncMock
+        self, mock_client: MagicMock
     ) -> None:
-        # Stray entries in ``included`` (non-dict, non-document type,
-        # non-dict attributes, missing document type) must not break
-        # sampling of well-formed entries.
         response = _docs_list(("generic", {"doc_risk": 3}))
         included = response["included"]
         assert isinstance(included, list)
         included[:0] = [
-            "stray",
             {"type": "workitems", "id": "P/W-1"},
             {"type": "documents", "attributes": "stray"},
             {"type": "documents", "attributes": {"title": "untyped", "ghost": 1}},
         ]
-        mock_client.get.return_value = response
+        endpoint = _workitems_endpoint(response)
 
-        await _check_document_custom_keys(mock_client, "P", "generic", {"doc_risk": 9})
+        with patch(_WORKITEMS_ENDPOINT, new=endpoint):
+            await _check_document_custom_keys(
+                mock_client, "P", "generic", {"doc_risk": 9}
+            )
 
     async def test_unknown_key_against_fresh_sample_rejects_without_retry(
-        self, mock_client: AsyncMock
+        self, mock_client: MagicMock
     ) -> None:
-        mock_client.get.return_value = _docs_list(("generic", {"doc_risk": 3}))
+        endpoint = _workitems_endpoint(_docs_list(("generic", {"doc_risk": 3})))
 
-        with pytest.raises(ValueError) as exc:
+        with patch(_WORKITEMS_ENDPOINT, new=endpoint), pytest.raises(ValueError) as exc:
             await _check_document_custom_keys(
                 mock_client, "P", "generic", {"ghost_key": 1}
             )
@@ -173,25 +245,30 @@ class TestGuardDocumentCustomFieldKeys:
         msg = str(exc.value)
         assert "ghost_key" in msg
         assert "doc_risk" in msg
-        mock_client.get.assert_awaited_once()
+        endpoint.assert_awaited_once()
 
     async def test_cached_schema_unknown_key_refetches_then_passes(
-        self, mock_client: AsyncMock
+        self, mock_client: MagicMock
     ) -> None:
         store_document_type_custom_keys("P", "generic", frozenset({"doc_risk"}))
-        mock_client.get.return_value = _docs_list(
-            ("generic", {"doc_risk": 3, "new_field": 1})
+        endpoint = _workitems_endpoint(
+            _docs_list(("generic", {"doc_risk": 3, "new_field": 1}))
         )
 
-        await _check_document_custom_keys(mock_client, "P", "generic", {"new_field": 1})
+        with patch(_WORKITEMS_ENDPOINT, new=endpoint):
+            await _check_document_custom_keys(
+                mock_client, "P", "generic", {"new_field": 1}
+            )
 
-        mock_client.get.assert_awaited_once()
+        endpoint.assert_awaited_once()
 
-    async def test_empty_sample_fails_closed(self, mock_client: AsyncMock) -> None:
-        # No document of this type has any custom -> schema empty -> block.
-        mock_client.get.return_value = _docs_list(("systemReqSpecification", {"v": 1}))
+    async def test_empty_sample_fails_closed(self, mock_client: MagicMock) -> None:
+        endpoint = _workitems_endpoint(_docs_list(("systemReqSpecification", {"v": 1})))
 
-        with pytest.raises(RuntimeError, match="Refusing the write") as exc:
+        with (
+            patch(_WORKITEMS_ENDPOINT, new=endpoint),
+            pytest.raises(RuntimeError, match="Refusing the write") as exc,
+        ):
             await _check_document_custom_keys(
                 mock_client, "P", "generic", {"doc_risk": 3}
             )
@@ -202,20 +279,26 @@ class TestGuardDocumentCustomFieldKeys:
         assert "save one" not in msg.lower()
         assert "retry" not in msg.lower()
 
-    async def test_sample_error_blocks_write(self, mock_client: AsyncMock) -> None:
-        mock_client.get.side_effect = PolarionError("backend down")
+    async def test_sample_error_blocks_write(self, mock_client: MagicMock) -> None:
+        endpoint = _endpoint_error(HTTPStatus.BAD_GATEWAY, "backend down")
 
-        with pytest.raises(RuntimeError, match="Refusing the write"):
+        with (
+            patch(_WORKITEMS_ENDPOINT, new=endpoint),
+            pytest.raises(RuntimeError, match="Refusing the write"),
+        ):
             await _check_document_custom_keys(
                 mock_client, "P", "generic", {"ghost_key": 1}
             )
 
     async def test_sample_auth_error_raises_permission_error(
-        self, mock_client: AsyncMock
+        self, mock_client: MagicMock
     ) -> None:
-        mock_client.get.side_effect = PolarionAuthError("forbidden", status_code=403)
+        endpoint = _endpoint_error(HTTPStatus.FORBIDDEN, "forbidden")
 
-        with pytest.raises(PermissionError, match="lacks permission"):
+        with (
+            patch(_WORKITEMS_ENDPOINT, new=endpoint),
+            pytest.raises(PermissionError, match="POLARION_PAT"),
+        ):
             await _check_document_custom_keys(
                 mock_client, "P", "generic", {"ghost_key": 1}
             )
@@ -230,81 +313,94 @@ class TestGuardDocumentCustomFieldEnums:
             "P", "generic", frozenset({"docRisk", "freeText"})
         )
 
-    async def test_valid_option_id_passes(self, mock_client: AsyncMock) -> None:
-        mock_client.get.return_value = enum_response(["high", "moderate", "low"])
+    async def test_valid_option_id_passes(self, mock_client: MagicMock) -> None:
+        endpoint = _enum_endpoint(["high", "moderate", "low"])
 
-        await guard_document_custom_fields(
-            mock_client, "P", "generic", {"docRisk": "low"}
-        )  # must not raise
+        with patch(_DOCUMENT_ENUM_ENDPOINT, new=endpoint):
+            await guard_document_custom_fields(
+                mock_client, "P", "generic", {"docRisk": "low"}
+            )
 
-    async def test_unknown_option_id_raises(self, mock_client: AsyncMock) -> None:
-        mock_client.get.return_value = enum_response(["high", "moderate", "low"])
+    async def test_unknown_option_id_raises(self, mock_client: MagicMock) -> None:
+        endpoint = _enum_endpoint(["high", "moderate", "low"])
 
-        with pytest.raises(ValueError, match=r"'docRisk'.*'severe'"):
+        with (
+            patch(_DOCUMENT_ENUM_ENDPOINT, new=endpoint),
+            pytest.raises(ValueError, match=r"'docRisk'.*'severe'"),
+        ):
             await guard_document_custom_fields(
                 mock_client, "P", "generic", {"docRisk": "severe"}
             )
 
     async def test_queries_documents_fields_endpoint(
-        self, mock_client: AsyncMock
+        self, mock_client: MagicMock
     ) -> None:
-        mock_client.get.return_value = enum_response(["high"])
+        endpoint = _enum_endpoint(["high"])
 
-        await guard_document_custom_fields(
-            mock_client, "P", "generic", {"docRisk": "high"}
-        )
+        with patch(_DOCUMENT_ENUM_ENDPOINT, new=endpoint):
+            await guard_document_custom_fields(
+                mock_client, "P", "generic", {"docRisk": "high"}
+            )
 
-        path = mock_client.get.call_args.args[0]
-        expected = "/projects/P/documents/fields/docRisk/actions/getAvailableOptions"
-        assert path == expected
-        assert mock_client.get.call_args.kwargs["params"]["type"] == "generic"
+        assert endpoint.call_args.args == ("P", "docRisk")
+        assert endpoint.call_args.kwargs["type_"] == "generic"
+        assert endpoint.call_args.kwargs["pagesize"] == 100
+        assert endpoint.call_args.kwargs["pagenumber"] == 1
 
-    async def test_non_enum_field_defers_on_404(self, mock_client: AsyncMock) -> None:
-        mock_client.get.side_effect = PolarionNotFoundError("not enum", status_code=404)
+    async def test_non_enum_field_defers_on_404(self, mock_client: MagicMock) -> None:
+        endpoint = _endpoint_error(HTTPStatus.NOT_FOUND, "not enum")
 
-        await guard_document_custom_fields(
-            mock_client, "P", "generic", {"freeText": "anything"}
-        )  # must not raise
+        with patch(_DOCUMENT_ENUM_ENDPOINT, new=endpoint):
+            await guard_document_custom_fields(
+                mock_client, "P", "generic", {"freeText": "anything"}
+            )
 
 
 class TestGuardDocumentAttachmentRefs:
     """Update-path guard on ``home_page_content_html`` attachment refs."""
 
-    async def test_no_refs_returns_without_get(self, mock_client: AsyncMock) -> None:
-        await guard_document_attachment_refs(
-            mock_client, "P", "S", "D", "<p>no refs here</p>"
-        )
+    async def test_no_refs_returns_without_get(self, mock_client: MagicMock) -> None:
+        endpoint = AsyncMock()
 
-        mock_client.get.assert_not_awaited()
+        with patch(_ATTACHMENTS_ENDPOINT, new=endpoint):
+            await guard_document_attachment_refs(
+                mock_client, "P", "S", "D", "<p>no refs here</p>"
+            )
 
-    async def test_matching_raw_ref_passes(self, mock_client: AsyncMock) -> None:
-        mock_client.get.return_value = attachments_response(["1-x.png"], meta=False)
+        endpoint.assert_not_called()
+        _assert_no_client_get(mock_client)
 
-        await guard_document_attachment_refs(
-            mock_client, "P", "S", "D", '<img src="attachment:1-x.png"/>'
-        )  # must not raise
+    async def test_matching_raw_ref_passes(self, mock_client: MagicMock) -> None:
+        endpoint = _attachments_endpoint(["1-x.png"])
+
+        with patch(_ATTACHMENTS_ENDPOINT, new=endpoint):
+            await guard_document_attachment_refs(
+                mock_client, "P", "S", "D", '<img src="attachment:1-x.png"/>'
+            )
 
     async def test_url_encoded_token_matches_raw_id(
-        self, mock_client: AsyncMock
+        self, mock_client: MagicMock
     ) -> None:
-        mock_client.get.return_value = attachments_response(
-            ["1-test file.txt"], meta=False
-        )
+        endpoint = _attachments_endpoint(["1-test file.txt"])
 
-        await guard_document_attachment_refs(
-            mock_client,
-            "P",
-            "S",
-            "D",
-            '<img src="attachment:1-test%20file.txt"/>',
-        )  # must not raise
+        with patch(_ATTACHMENTS_ENDPOINT, new=endpoint):
+            await guard_document_attachment_refs(
+                mock_client,
+                "P",
+                "S",
+                "D",
+                '<img src="attachment:1-test%20file.txt"/>',
+            )
 
     async def test_dangling_ref_rejects_naming_list_tool(
-        self, mock_client: AsyncMock
+        self, mock_client: MagicMock
     ) -> None:
-        mock_client.get.return_value = attachments_response(["1-real.png"], meta=False)
+        endpoint = _attachments_endpoint(["1-real.png"])
 
-        with pytest.raises(ValueError, match="list_document_attachments") as exc:
+        with (
+            patch(_ATTACHMENTS_ENDPOINT, new=endpoint),
+            pytest.raises(ValueError, match="list_document_attachments") as exc,
+        ):
             await guard_document_attachment_refs(
                 mock_client, "P", "S", "D", '<img src="attachment:1-ghost.png"/>'
             )
@@ -312,72 +408,89 @@ class TestGuardDocumentAttachmentRefs:
         assert "1-ghost.png" in str(exc.value)
 
     async def test_wrong_scheme_rejects_before_any_get(
-        self, mock_client: AsyncMock
+        self, mock_client: MagicMock
     ) -> None:
-        with pytest.raises(ValueError, match="attachment") as exc:
+        endpoint = AsyncMock()
+
+        with (
+            patch(_ATTACHMENTS_ENDPOINT, new=endpoint),
+            pytest.raises(ValueError, match="attachment") as exc,
+        ):
             await guard_document_attachment_refs(
                 mock_client, "P", "S", "D", '<img src="workitemimg:1-x.png"/>'
             )
 
         assert "workitemimg" in str(exc.value)
-        mock_client.get.assert_not_awaited()
+        endpoint.assert_not_called()
+        _assert_no_client_get(mock_client)
 
-    async def test_get_failure_blocks_write(self, mock_client: AsyncMock) -> None:
-        mock_client.get.side_effect = PolarionError("backend down")
+    async def test_get_failure_blocks_write(self, mock_client: MagicMock) -> None:
+        endpoint = _endpoint_error(HTTPStatus.BAD_GATEWAY, "backend down")
 
-        with pytest.raises(RuntimeError, match="Refusing the write"):
+        with (
+            patch(_ATTACHMENTS_ENDPOINT, new=endpoint),
+            pytest.raises(RuntimeError, match="Refusing the write"),
+        ):
             await guard_document_attachment_refs(
                 mock_client, "P", "S", "D", '<img src="attachment:1-x.png"/>'
             )
 
     async def test_auth_error_raises_permission_error(
-        self, mock_client: AsyncMock
+        self, mock_client: MagicMock
     ) -> None:
-        mock_client.get.side_effect = PolarionAuthError("forbidden", status_code=403)
+        endpoint = _endpoint_error(HTTPStatus.FORBIDDEN, "forbidden")
 
-        with pytest.raises(PermissionError, match="lacks permission"):
+        with (
+            patch(_ATTACHMENTS_ENDPOINT, new=endpoint),
+            pytest.raises(PermissionError, match="POLARION_PAT"),
+        ):
             await guard_document_attachment_refs(
                 mock_client, "P", "S", "D", '<img src="attachment:1-x.png"/>'
             )
 
     async def test_get_uses_encoded_path_and_basic_fieldset(
-        self, mock_client: AsyncMock
+        self, mock_client: MagicMock
     ) -> None:
-        mock_client.get.return_value = attachments_response(["1-x.png"], meta=False)
+        endpoint = _attachments_endpoint(["1-x.png"])
 
-        await guard_document_attachment_refs(
-            mock_client, "P", "My Space", "D", '<img src="attachment:1-x.png"/>'
-        )
+        with patch(_ATTACHMENTS_ENDPOINT, new=endpoint):
+            await guard_document_attachment_refs(
+                mock_client, "P", "My Space", "D", '<img src="attachment:1-x.png"/>'
+            )
 
-        path = mock_client.get.call_args.args[0]
-        params = mock_client.get.call_args.kwargs["params"]
-        assert path == "/projects/P/spaces/My%20Space/documents/D/attachments"
-        assert params["fields[document_attachments]"] == "@basic"
+        assert endpoint.call_args.args == ("P", "My%20Space", "D")
+        fields = endpoint.call_args.kwargs["fields"].to_dict()
+        assert fields["fields[document_attachments]"] == "@basic"
+        assert endpoint.call_args.kwargs["pagesize"] == 100
+        assert endpoint.call_args.kwargs["pagenumber"] == 1
 
 
 class TestGuardDocumentCommentAttachmentRefs:
     """Create-path guard on document comment ``text`` attachment refs."""
 
     async def test_matching_ref_passes_via_attachments_path(
-        self, mock_client: AsyncMock
+        self, mock_client: MagicMock
     ) -> None:
-        mock_client.get.return_value = attachments_response(["1-x.png"], meta=False)
+        endpoint = _attachments_endpoint(["1-x.png"])
 
-        await guard_document_comment_attachment_refs(
-            mock_client, "P", "S", "D", ['<img src="attachment:1-x.png"/>']
-        )  # must not raise
+        with patch(_ATTACHMENTS_ENDPOINT, new=endpoint):
+            await guard_document_comment_attachment_refs(
+                mock_client, "P", "S", "D", ['<img src="attachment:1-x.png"/>']
+            )
 
-        path = mock_client.get.call_args.args[0]
-        params = mock_client.get.call_args.kwargs["params"]
-        assert path == "/projects/P/spaces/S/documents/D/attachments"
-        assert params["fields[document_attachments]"] == "@basic"
+        assert endpoint.call_args.args == ("P", "S", "D")
+        fields = endpoint.call_args.kwargs["fields"].to_dict()
+        assert fields["fields[document_attachments]"] == "@basic"
 
     async def test_dangling_ref_rejects_naming_list_tool(
-        self, mock_client: AsyncMock
+        self, mock_client: MagicMock
     ) -> None:
-        mock_client.get.return_value = attachments_response(["1-real.png"], meta=False)
+        endpoint = _attachments_endpoint(["1-real.png"])
 
-        with pytest.raises(ValueError, match="list_document_attachments") as exc:
+        with (
+            patch(_ATTACHMENTS_ENDPOINT, new=endpoint),
+            pytest.raises(ValueError, match="list_document_attachments") as exc,
+        ):
             await guard_document_comment_attachment_refs(
                 mock_client, "P", "S", "D", ['<img src="attachment:1-ghost.png"/>']
             )

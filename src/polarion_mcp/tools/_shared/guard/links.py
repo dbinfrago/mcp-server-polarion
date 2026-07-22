@@ -8,6 +8,11 @@ from __future__ import annotations
 import logging
 from collections.abc import Iterable
 
+from polarion_rest_api_client.open_api_client.api.linked_work_items import (
+    get_linked_work_items,
+)
+from polarion_rest_api_client.open_api_client.models import SparseFields
+
 from polarion_mcp.core.client import PolarionClient
 from polarion_mcp.core.exceptions import (
     PolarionAuthError,
@@ -15,7 +20,7 @@ from polarion_mcp.core.exceptions import (
     PolarionNotFoundError,
 )
 from polarion_mcp.models import WorkItemLinkSpec
-from polarion_mcp.tools._shared.guard._http import paged_responses
+from polarion_mcp.tools._shared.guard._http import GUARD_PAGE_SIZE, paged_responses
 from polarion_mcp.tools._shared.guard._targets import missing_work_item_targets
 from polarion_mcp.tools._shared.guard.enums import check_project_enum_roles
 from polarion_mcp.tools._shared.helpers import (
@@ -100,15 +105,19 @@ async def _existing_forward_link_ids(
     ``data[].id`` = the 5-segment composite the delete payload reconstruct,
     so set-membership-testable directly. 404 propagate.
     """
-    path = (
-        f"/projects/{encode_path_segment(project_id)}"
-        f"/workitems/{encode_path_segment(work_item_id)}/linkedworkitems"
-    )
-    base_params: dict[str, str | int] = {
-        "fields[linkedworkitems]": "id",
-    }
+    fields = SparseFields.from_dict({"fields[linkedworkitems]": "id"})
     found: set[str] = set()
-    async for data, _response in paged_responses(client, path, base_params):
+    async for data, _response in paged_responses(
+        client,
+        lambda page: get_linked_work_items.asyncio_detailed(
+            encode_path_segment(project_id),
+            encode_path_segment(work_item_id),
+            client=client.api,
+            fields=fields,
+            pagesize=GUARD_PAGE_SIZE,
+            pagenumber=page,
+        ),
+    ):
         for entry in data:
             if isinstance(entry, dict):
                 link_id = entry.get("id")

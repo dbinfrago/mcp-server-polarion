@@ -9,6 +9,14 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 
+from polarion_rest_api_client.open_api_client.api.work_item_attachments import (
+    get_work_item_attachments,
+)
+from polarion_rest_api_client.open_api_client.api.work_items import (
+    get_work_items,
+)
+from polarion_rest_api_client.open_api_client.models import SparseFields
+
 from polarion_mcp.core.client import PolarionClient
 from polarion_mcp.core.exceptions import PolarionNotFoundError
 from polarion_mcp.tools._shared.cache import (
@@ -94,14 +102,21 @@ async def _fetch_work_item_type_custom_keys(
     partial Lucene sample would silently false-reject real keys. Cached even
     if empty.
     """
-    path = f"/projects/{encode_path_segment(project_id)}/workitems"
-    base_params: dict[str, str | int] = {
-        "query": one_item_per_custom_field_sql(project_id, type_id),
-        "fields[workitems]": WORK_ITEM_DETAIL_FIELDS,
-    }
+    query = one_item_per_custom_field_sql(project_id, type_id)
+    fields = SparseFields.from_dict({"fields[workitems]": WORK_ITEM_DETAIL_FIELDS})
     keys: set[str] = set()
     async for data, _response in guarded_pages(
-        client, path, base_params, what="custom_fields keys", project_id=project_id
+        client,
+        lambda page: get_work_items.asyncio_detailed(
+            encode_path_segment(project_id),
+            client=client.api,
+            fields=fields,
+            query=query,
+            pagesize=GUARD_PAGE_SIZE,
+            pagenumber=page,
+        ),
+        what="custom_fields keys",
+        project_id=project_id,
     ):
         keys.update(custom_keys_from_data_list(data, STANDARD_WORK_ITEM_ATTRIBUTES))
 
@@ -172,18 +187,23 @@ async def resolve_work_item_types(
         return {}
 
     resolved: dict[str, str] = {}
-    path = f"/projects/{encode_path_segment(project_id)}/workitems"
+    fields = SparseFields.from_dict({"fields[workitems]": "id,type"})
     for start in range(0, len(requested), GUARD_PAGE_SIZE):
         chunk = requested[start : start + GUARD_PAGE_SIZE]
-        params: dict[str, str | int] = {
-            "query": f"id:({' '.join(chunk)})",
-            "fields[workitems]": "id,type",
-            "page[size]": GUARD_PAGE_SIZE,
-            "page[number]": 1,
-        }
+        query = f"id:({' '.join(chunk)})"
         try:
             response = await guarded_get(
-                client, path, params, what="work item existence", project_id=project_id
+                client,
+                lambda query=query: get_work_items.asyncio_detailed(
+                    encode_path_segment(project_id),
+                    client=client.api,
+                    fields=fields,
+                    query=query,
+                    pagesize=GUARD_PAGE_SIZE,
+                    pagenumber=1,
+                ),
+                what="work item existence",
+                project_id=project_id,
             )
         except PolarionNotFoundError as exc:
             raise ValueError(
@@ -219,16 +239,18 @@ async def _guard_work_item_attachment_refs(
     htmls: Iterable[str],
     what: str,
 ) -> None:
-    path = (
-        f"/projects/{encode_path_segment(project_id)}"
-        f"/workitems/{encode_path_segment(work_item_id)}"
-        "/attachments"
-    )
+    fields = SparseFields.from_dict({"fields[workitem_attachments]": "@basic"})
     await guard_attachment_refs_many(
         client,
         htmls,
-        path=path,
-        resource_type="workitem_attachments",
+        fetch=lambda page: get_work_item_attachments.asyncio_detailed(
+            encode_path_segment(project_id),
+            encode_path_segment(work_item_id),
+            client=client.api,
+            fields=fields,
+            pagesize=GUARD_PAGE_SIZE,
+            pagenumber=page,
+        ),
         expected_scheme=WORK_ITEM_ATTACHMENT_SCHEME,
         list_tool="list_work_item_attachments",
         what=what,

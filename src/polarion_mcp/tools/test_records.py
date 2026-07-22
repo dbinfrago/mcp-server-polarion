@@ -8,6 +8,20 @@ from __future__ import annotations
 from typing import cast
 
 from fastmcp import Context
+from polarion_rest_api_client.open_api_client.api.test_records import (
+    get_test_record as get_test_record_endpoint,
+)
+from polarion_rest_api_client.open_api_client.api.test_records import (
+    get_test_records,
+    patch_test_records,
+    post_test_records,
+)
+from polarion_rest_api_client.open_api_client.models import (
+    SparseFields,
+    TestrecordsListPatchRequest,
+    TestrecordsListPostRequest,
+)
+from polarion_rest_api_client.open_api_client.types import UNSET
 from pydantic import Field
 
 from polarion_mcp.core.exceptions import (
@@ -177,12 +191,14 @@ async def create_test_records(
             payload_preview=payload,
         )
 
-    path = (
-        f"/projects/{encode_path_segment(project_id)}"
-        f"/testruns/{encode_path_segment(test_run_id)}/testrecords"
-    )
     try:
-        response = await client.post(path, json=cast(dict[str, object], payload))
+        result = await post_test_records.asyncio_detailed(
+            encode_path_segment(project_id),
+            encode_path_segment(test_run_id),
+            client=client.api,
+            body=TestrecordsListPostRequest.from_dict(cast(dict[str, object], payload)),
+        )
+        response = client.unwrap(result).to_dict()
     except PolarionAuthError as exc:
         raise PermissionError(
             "Cannot create test records -- check your POLARION_PAT permissions."
@@ -341,12 +357,16 @@ async def update_test_records(
             payload_preview=payload,
         )
 
-    path = (
-        f"/projects/{encode_path_segment(project_id)}"
-        f"/testruns/{encode_path_segment(test_run_id)}/testrecords"
-    )
     try:
-        await client.patch(path, json=cast(dict[str, object], payload))
+        result = await patch_test_records.asyncio_detailed(
+            encode_path_segment(project_id),
+            encode_path_segment(test_run_id),
+            client=client.api,
+            body=TestrecordsListPatchRequest.from_dict(
+                cast(dict[str, object], payload)
+            ),
+        )
+        client.check(result)
     except PolarionAuthError as exc:
         # Surface Polarion detail whole: e-signature-configured run types 403
         # record writes with portal-only remedy — token hint alone mislead.
@@ -392,21 +412,24 @@ async def list_test_records(  # noqa: PLR0913
     record_id; defect_id links the failure work item.
     """
     client = get_client(ctx)
-    params: dict[str, str | int] = {
-        "fields[testrecords]": TEST_RECORD_LIST_FIELDS,
-        "include": "executedBy",
-        "fields[users]": "name",
-        "page[size]": page_size,
-        "page[number]": page_number,
-    }
-    if result is not None:
-        params["testResultId"] = result
-    path = (
-        f"/projects/{encode_path_segment(project_id)}"
-        f"/testruns/{encode_path_segment(test_run_id)}/testrecords"
+    fields = SparseFields.from_dict(
+        {
+            "fields[testrecords]": TEST_RECORD_LIST_FIELDS,
+            "fields[users]": "name",
+        }
     )
     try:
-        response = await client.get(path, params=params)
+        api_result = await get_test_records.asyncio_detailed(
+            encode_path_segment(project_id),
+            encode_path_segment(test_run_id),
+            client=client.api,
+            fields=fields,
+            include="executedBy",
+            test_result_id=result if result is not None else UNSET,
+            pagesize=page_size,
+            pagenumber=page_number,
+        )
+        response = client.unwrap(api_result).to_dict()
     except PolarionNotFoundError as exc:
         raise ValueError(
             f"Test run '{test_run_id}' not found in project '{project_id}'. "
@@ -454,21 +477,24 @@ async def get_test_record(
     tc_project, tc_id = split_test_case_id(test_case_id)
 
     client = get_client(ctx)
-    path = (
-        f"/projects/{encode_path_segment(project_id)}"
-        f"/testruns/{encode_path_segment(test_run_id)}"
-        f"/testrecords/{encode_path_segment(tc_project)}/{encode_path_segment(tc_id)}"
-        f"/{encode_path_segment(str(iteration))}"
+    fields = SparseFields.from_dict(
+        {
+            "fields[testrecords]": TEST_RECORD_DETAIL_FIELDS,
+            "fields[users]": "name",
+        }
     )
     try:
-        response = await client.get(
-            path,
-            params={
-                "fields[testrecords]": TEST_RECORD_DETAIL_FIELDS,
-                "include": "executedBy",
-                "fields[users]": "name",
-            },
+        result = await get_test_record_endpoint.asyncio_detailed(
+            encode_path_segment(project_id),
+            encode_path_segment(test_run_id),
+            encode_path_segment(tc_project),
+            encode_path_segment(tc_id),
+            encode_path_segment(str(iteration)),
+            client=client.api,
+            fields=fields,
+            include="executedBy",
         )
+        response = client.unwrap(result).to_dict()
     except PolarionNotFoundError as exc:
         raise ValueError(
             f"Test record for case '{test_case_id}' iteration {iteration} not "

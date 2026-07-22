@@ -12,7 +12,53 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from polarion_mcp.core.client import PolarionClient
+from polarion_mcp.core.exceptions import (
+    PolarionAuthError,
+    PolarionError,
+    PolarionNotFoundError,
+)
 from polarion_mcp.tools._shared import cache as _cache_mod
+
+_HTTP_OK_MIN = 200
+_HTTP_OK_MAX = 299
+_HTTP_UNAUTHORIZED = 401
+_HTTP_FORBIDDEN = 403
+_HTTP_NOT_FOUND = 404
+
+
+def _fake_unwrap(response: object) -> object:
+    """Mirror ``PolarionClient.unwrap``: return ``parsed`` on 2xx, else map to
+    the matching ``PolarionError``. Lets tests build ``Response`` objects (or
+    simple stand-ins with ``status_code``/``parsed``/``content``) directly.
+    """
+    status = int(getattr(response, "status_code", 200))
+    if _HTTP_OK_MIN <= status <= _HTTP_OK_MAX:
+        return getattr(response, "parsed", None)
+    content = getattr(response, "content", b"")
+    detail = content.decode("utf-8", "replace") if content else str(status)
+    message = f"Polarion API error {status}: {detail}"
+    if status in {_HTTP_UNAUTHORIZED, _HTTP_FORBIDDEN}:
+        raise PolarionAuthError(message, status_code=status)
+    if status == _HTTP_NOT_FOUND:
+        raise PolarionNotFoundError(message, status_code=status)
+    raise PolarionError(message, status_code=status)
+
+
+def _fake_check(response: object) -> None:
+    """Mirror ``PolarionClient.check``: ``None`` on 2xx (tolerates 204 no-body),
+    else map to the matching ``PolarionError`` like ``_fake_unwrap``.
+    """
+    status = int(getattr(response, "status_code", 200))
+    if _HTTP_OK_MIN <= status <= _HTTP_OK_MAX:
+        return
+    content = getattr(response, "content", b"")
+    detail = content.decode("utf-8", "replace") if content else str(status)
+    message = f"Polarion API error {status}: {detail}"
+    if status in {_HTTP_UNAUTHORIZED, _HTTP_FORBIDDEN}:
+        raise PolarionAuthError(message, status_code=status)
+    if status == _HTTP_NOT_FOUND:
+        raise PolarionNotFoundError(message, status_code=status)
+    raise PolarionError(message, status_code=status)
 
 
 def _clear_guard_caches() -> None:
@@ -34,16 +80,20 @@ def _reset_guard_caches() -> None:
 
 
 @pytest.fixture
-def mock_client() -> AsyncMock:
-    """Mock PolarionClient with async methods."""
-    client = AsyncMock(spec=PolarionClient)
-    # Default empty dict: unstubbed GET (e.g. enum-options probe a test
-    # doesn't care about) then defer cleanly instead of returning nested
-    # AsyncMock whose ``.get`` leak an unawaited coroutine.
-    client.get = AsyncMock(return_value={})
-    client.post = AsyncMock()
-    client.patch = AsyncMock()
-    client.delete = AsyncMock()
+def mock_client() -> MagicMock:
+    """Mock PolarionClient exposing the library facade tools use.
+
+    ``.api`` is the ``AuthenticatedClient`` handed to generated endpoints
+    (tests patch the endpoint functions, so this is just an opaque token).
+    ``.unwrap`` mirrors the real error-mapping so tests raise the right
+    ``PolarionError`` by building ``Response``-like objects. ``get_bytes`` is
+    an ``AsyncMock`` for attachment-content tools.
+    """
+    client = MagicMock(spec=PolarionClient)
+    client.api = MagicMock(name="AuthenticatedClient")
+    client.unwrap = MagicMock(side_effect=_fake_unwrap)
+    client.check = MagicMock(side_effect=_fake_check)
+    client.get_bytes = AsyncMock()
     return client
 
 

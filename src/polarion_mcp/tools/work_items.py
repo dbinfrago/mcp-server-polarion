@@ -7,9 +7,24 @@ from __future__ import annotations
 
 import logging
 from typing import cast
-from urllib.parse import urlencode
 
 from fastmcp import Context
+from polarion_rest_api_client.open_api_client.api.work_items import (
+    get_work_item as get_work_item_endpoint,
+)
+from polarion_rest_api_client.open_api_client.api.work_items import (
+    get_work_items as get_work_items_endpoint,
+)
+from polarion_rest_api_client.open_api_client.api.work_items import (
+    patch_work_items,
+    post_work_items,
+)
+from polarion_rest_api_client.open_api_client.models import (
+    SparseFields,
+    WorkitemsListPatchRequest,
+    WorkitemsListPostRequest,
+)
+from polarion_rest_api_client.open_api_client.types import UNSET
 from pydantic import Field
 
 from polarion_mcp.core.exceptions import (
@@ -297,9 +312,13 @@ async def create_work_items(
             payload_preview=payload,
         )
 
-    path = f"/projects/{encode_path_segment(project_id)}/workitems"
     try:
-        response = await client.post(path, json=cast(dict[str, object], payload))
+        result = await post_work_items.asyncio_detailed(
+            encode_path_segment(project_id),
+            client=client.api,
+            body=WorkitemsListPostRequest.from_dict(cast(dict[str, object], payload)),
+        )
+        parsed = client.unwrap(result)
     except PolarionAuthError as exc:
         raise PermissionError(
             "Cannot create work items -- check your POLARION_PAT permissions."
@@ -311,6 +330,8 @@ async def create_work_items(
         ) from exc
     except PolarionError as exc:
         raise RuntimeError(f"Failed to create work items: {exc.message}") from exc
+
+    response = parsed.to_dict()
 
     new_ids = extract_created_short_ids(
         response, expected_count=len(items), list_tool="list_work_items"
@@ -334,7 +355,7 @@ async def create_work_items(
         "openWorldHint": True,
     },
 )
-async def update_work_items(  # noqa: PLR0912, PLR0913
+async def update_work_items(  # noqa: PLR0913
     ctx: Context,
     project_id: str = Field(min_length=1, description="Polarion project ID."),
     items: list[WorkItemUpdateSpec] = Field(  # noqa: B008
@@ -444,12 +465,15 @@ async def update_work_items(  # noqa: PLR0912, PLR0913
             payload_preview=preview,
         )
 
-    path = f"/projects/{encode_path_segment(project_id)}/workitems"
-    if query_params:
-        path = f"{path}?{urlencode(query_params)}"
-
     try:
-        await client.patch(path, json=cast(dict[str, object], payload))
+        result = await patch_work_items.asyncio_detailed(
+            encode_path_segment(project_id),
+            client=client.api,
+            body=WorkitemsListPatchRequest.from_dict(cast(dict[str, object], payload)),
+            workflow_action=workflow_action if workflow_action else UNSET,
+            change_type_to=change_type_to if change_type_to else UNSET,
+        )
+        client.check(result)
     except PolarionAuthError as exc:
         raise PermissionError(
             "Cannot update work items -- check your POLARION_PAT permissions."
@@ -499,21 +523,25 @@ async def list_work_items(
     For one known id, use get_work_item instead of scanning.
     """
     client = get_client(ctx)
-    params: dict[str, str | int] = {
-        "fields[workitems]": WORK_ITEM_LIST_FIELDS,
-        # include author resolve display name; fields[users]=name trim payload.
-        "include": "author",
-        "fields[users]": "name",
-        "page[size]": page_size,
-        "page[number]": page_number,
-    }
-    if query is not None:
-        params["query"] = query
+    fields = SparseFields.from_dict(
+        {
+            "fields[workitems]": WORK_ITEM_LIST_FIELDS,
+            # fields[users]=name trims the author resolve payload.
+            "fields[users]": "name",
+        }
+    )
     try:
-        response = await client.get(
-            f"/projects/{encode_path_segment(project_id)}/workitems",
-            params=params,
+        result = await get_work_items_endpoint.asyncio_detailed(
+            encode_path_segment(project_id),
+            client=client.api,
+            fields=fields,
+            # include author resolve display name.
+            include="author",
+            pagesize=page_size,
+            pagenumber=page_number,
+            query=query if query is not None else UNSET,
         )
+        parsed = client.unwrap(result)
     except PolarionNotFoundError as exc:
         raise ValueError(
             f"Project '{project_id}' not found. "
@@ -526,6 +554,7 @@ async def list_work_items(
     except PolarionError as exc:
         raise RuntimeError(f"Failed to list work items: {exc.message}") from exc
 
+    response = parsed.to_dict()
     data = response.get("data", [])
     items = parse_work_item_summaries(data, parse_included_user_name_map(response))
 
@@ -553,19 +582,21 @@ async def get_work_item(
     a blanked (flag=False) body.
     """
     client = get_client(ctx)
-    path = (
-        f"/projects/{encode_path_segment(project_id)}"
-        f"/workitems/{encode_path_segment(work_item_id)}"
+    fields = SparseFields.from_dict(
+        {
+            "fields[workitems]": WORK_ITEM_DETAIL_FIELDS,
+            "fields[users]": "name",
+        }
     )
     try:
-        response = await client.get(
-            path,
-            params={
-                "fields[workitems]": WORK_ITEM_DETAIL_FIELDS,
-                "include": "assignee,author",
-                "fields[users]": "name",
-            },
+        result = await get_work_item_endpoint.asyncio_detailed(
+            encode_path_segment(project_id),
+            encode_path_segment(work_item_id),
+            client=client.api,
+            fields=fields,
+            include="assignee,author",
         )
+        parsed = client.unwrap(result)
     except PolarionNotFoundError as exc:
         raise ValueError(
             f"Work item '{work_item_id}' not found in project "
@@ -581,6 +612,7 @@ async def get_work_item(
             f"Failed to get work item '{work_item_id}': {exc.message}"
         ) from exc
 
+    response = parsed.to_dict()
     data = as_dict(response.get("data"))
 
     detail = parse_work_item_detail(

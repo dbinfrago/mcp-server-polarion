@@ -9,6 +9,11 @@ store as silent dangling reference (HTTP 201).
 
 from __future__ import annotations
 
+from polarion_rest_api_client.open_api_client.api.work_items import (
+    get_work_items,
+)
+from polarion_rest_api_client.open_api_client.models import SparseFields
+
 from polarion_mcp.core.client import PolarionClient
 from polarion_mcp.core.exceptions import PolarionNotFoundError
 from polarion_mcp.tools._shared.cache import (
@@ -34,17 +39,22 @@ async def existing_target_ids(
     """
     ordered = sorted(target_ids)
     found: set[str] = set()
+    fields = SparseFields.from_dict({"fields[workitems]": "id"})
     for start in range(0, len(ordered), GUARD_PAGE_SIZE):
         chunk = ordered[start : start + GUARD_PAGE_SIZE]
-        params: dict[str, str | int] = {
-            "query": f"id:({' '.join(chunk)})",
-            "fields[workitems]": "id",
-            "page[size]": GUARD_PAGE_SIZE,
-            "page[number]": 1,
-        }
-        path = f"/projects/{encode_path_segment(project_id)}/workitems"
+        query = f"id:({' '.join(chunk)})"
         response = await guarded_get(
-            client, path, params, what="link targets", project_id=project_id
+            client,
+            lambda query=query: get_work_items.asyncio_detailed(
+                encode_path_segment(project_id),
+                client=client.api,
+                fields=fields,
+                query=query,
+                pagesize=GUARD_PAGE_SIZE,
+                pagenumber=1,
+            ),
+            what="link targets",
+            project_id=project_id,
         )
         data = response.get("data", [])
         if isinstance(data, list):

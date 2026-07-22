@@ -9,6 +9,13 @@ import logging
 from typing import cast
 
 from fastmcp import Context
+from polarion_rest_api_client.open_api_client.api.work_items import (
+    move_from_document,
+    move_to_document,
+)
+from polarion_rest_api_client.open_api_client.models import (
+    MoveWorkItemToDocumentRequestBody,
+)
 from pydantic import Field
 
 from polarion_mcp.core.exceptions import (
@@ -134,13 +141,16 @@ async def move_work_item_to_document(  # noqa: PLR0913
         )
 
     client = get_client(ctx)
-    path = (
-        f"/projects/{encode_path_segment(project_id)}"
-        f"/workitems/{encode_path_segment(work_item_id)}"
-        "/actions/moveToDocument"
-    )
     try:
-        await client.post(path, json=cast(dict[str, object], payload))
+        result = await move_to_document.asyncio_detailed(
+            encode_path_segment(project_id),
+            encode_path_segment(work_item_id),
+            client=client.api,
+            body=MoveWorkItemToDocumentRequestBody.from_dict(
+                cast(dict[str, object], payload)
+            ),
+        )
+        client.check(result)
     except PolarionAuthError as exc:
         raise PermissionError(
             "Cannot move work item -- check your POLARION_PAT permissions."
@@ -201,14 +211,14 @@ async def move_work_item_from_document(
         )
 
     client = get_client(ctx)
-    path = (
-        f"/projects/{encode_path_segment(project_id)}"
-        f"/workitems/{encode_path_segment(work_item_id)}"
-        "/actions/moveFromDocument"
-    )
     try:
         # moveFromDocument take no body.
-        await client.post(path)
+        result = await move_from_document.asyncio_detailed(
+            encode_path_segment(project_id),
+            encode_path_segment(work_item_id),
+            client=client.api,
+        )
+        client.check(result)
     except PolarionAuthError as exc:
         raise PermissionError(
             "Cannot detach work item -- check your POLARION_PAT permissions."

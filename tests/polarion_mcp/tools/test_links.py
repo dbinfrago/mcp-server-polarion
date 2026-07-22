@@ -6,17 +6,25 @@
 from __future__ import annotations
 
 import inspect
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
+from http import HTTPStatus
 from typing import Annotated, cast, get_type_hints
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from polarion_rest_api_client.open_api_client.models import (
+    EnumerationsSingleGetResponse,
+    LinkedworkitemsListDeleteRequest,
+    LinkedworkitemsListGetResponse,
+    LinkedworkitemsListPostRequest,
+    LinkedworkitemsListPostResponse,
+    LinkedworkitemsSinglePatchRequest,
+    WorkitemsListGetResponse,
+)
+from polarion_rest_api_client.open_api_client.types import Response
 from pydantic import TypeAdapter, ValidationError
 
-from polarion_mcp.core.exceptions import (
-    PolarionAuthError,
-    PolarionError,
-    PolarionNotFoundError,
-)
 from polarion_mcp.models import (
     PaginatedResult,
     WorkItemLink,
@@ -38,6 +46,76 @@ from polarion_mcp.tools.links import (
     update_work_item_link,
 )
 
+_FORWARD_ENDPOINT = "polarion_mcp.tools.links.get_linked_work_items.asyncio_detailed"
+_BACK_ENDPOINT = "polarion_mcp.tools.links.get_work_items.asyncio_detailed"
+_POST_ENDPOINT = "polarion_mcp.tools.links.post_linked_work_items.asyncio_detailed"
+_DELETE_ENDPOINT = "polarion_mcp.tools.links.delete_linked_work_items.asyncio_detailed"
+_PATCH_ENDPOINT = "polarion_mcp.tools.links.patch_linked_work_item.asyncio_detailed"
+_TARGETS_ENDPOINT = (
+    "polarion_mcp.tools._shared.guard._targets.get_work_items.asyncio_detailed"
+)
+_LINK_GUARD_ENDPOINT = (
+    "polarion_mcp.tools._shared.guard.links.get_linked_work_items.asyncio_detailed"
+)
+_ENUM_ENDPOINT = (
+    "polarion_mcp.tools._shared.guard.enums.get_project_enumeration.asyncio_detailed"
+)
+
+
+def _forward_ok(
+    body: Mapping[str, object],
+) -> Response[LinkedworkitemsListGetResponse]:
+    return Response(
+        status_code=HTTPStatus.OK,
+        content=b"",
+        headers={},
+        parsed=LinkedworkitemsListGetResponse.from_dict(dict(body)),
+    )
+
+
+def _back_ok(body: Mapping[str, object]) -> Response[WorkitemsListGetResponse]:
+    return Response(
+        status_code=HTTPStatus.OK,
+        content=b"",
+        headers={},
+        parsed=WorkitemsListGetResponse.from_dict(dict(body)),
+    )
+
+
+def _post_ok(
+    body: Mapping[str, object],
+) -> Response[LinkedworkitemsListPostResponse]:
+    return Response(
+        status_code=HTTPStatus.OK,
+        content=b"",
+        headers={},
+        parsed=LinkedworkitemsListPostResponse.from_dict(dict(body)),
+    )
+
+
+def _enum_ok(body: Mapping[str, object]) -> Response[EnumerationsSingleGetResponse]:
+    return Response(
+        status_code=HTTPStatus.OK,
+        content=b"",
+        headers={},
+        parsed=EnumerationsSingleGetResponse.from_dict(dict(body)),
+    )
+
+
+def _no_content() -> Response[object]:
+    return Response(
+        status_code=HTTPStatus.NO_CONTENT, content=b"", headers={}, parsed=None
+    )
+
+
+def _error(status: HTTPStatus, detail: str) -> Response[object]:
+    return Response(
+        status_code=status,
+        content=f'{{"errors":[{{"detail":"{detail}"}}]}}'.encode(),
+        headers={},
+        parsed=None,
+    )
+
 
 def _project_enum_get_response(enum_name: str, ids: list[str]) -> dict[str, object]:
     """Single-enumeration response: ``data`` = dict, options nested under."""
@@ -50,14 +128,8 @@ def _project_enum_get_response(enum_name: str, ids: list[str]) -> dict[str, obje
     }
 
 
-def _echo_targets_exist(
-    path: str, *, params: dict[str, object] | None = None, **_: object
-) -> dict[str, object]:
-    """Guard GET stub: report every id in ``id:(...)`` query as existing."""
-    project = path.split("/")[2]
-    query = str((params or {}).get("query", ""))
-    ids = query.removeprefix("id:(").removesuffix(")").split()
-    return {"data": [{"type": "workitems", "id": f"{project}/{i}"} for i in ids]}
+def _targets_response(project_id: str, ids: list[str]) -> dict[str, object]:
+    return {"data": [{"type": "workitems", "id": f"{project_id}/{i}"} for i in ids]}
 
 
 def _forward_links_response(composite_ids: list[str]) -> dict[str, object]:
@@ -68,61 +140,88 @@ def _forward_links_response(composite_ids: list[str]) -> dict[str, object]:
     }
 
 
-class TestListWorkItemLinks:
-    """``list_work_item_links`` tool.
+def _target_ids_from_query(endpoint: AsyncMock) -> list[str]:
+    query = endpoint.call_args.kwargs["query"]
+    return query.removeprefix("id:(").removesuffix(")").split()
 
-    Each call return single page in single direction (``forward`` or
-    ``back``). Pagination match other list tools' convention.
-    """
+
+@contextmanager
+def _guard_patches(
+    *,
+    target_ids: list[str] | None = None,
+    roles: list[str] | None = None,
+) -> Iterator[tuple[AsyncMock, AsyncMock]]:
+    target_endpoint = AsyncMock(
+        return_value=_back_ok(_targets_response("MyProj", target_ids or ["MCPT-2"]))
+    )
+    enum_endpoint = AsyncMock(
+        return_value=_enum_ok(
+            _project_enum_get_response("workitem-link-role", roles or [])
+        )
+    )
+    with (
+        patch(_TARGETS_ENDPOINT, new=target_endpoint),
+        patch(_ENUM_ENDPOINT, new=enum_endpoint),
+    ):
+        yield target_endpoint, enum_endpoint
+
+
+class TestListWorkItemLinks:
+    """``list_work_item_links`` tool."""
 
     async def test_forward_returns_paginated_result(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        mock_client.get.return_value = {
-            "data": [
+        endpoint = AsyncMock(
+            return_value=_forward_ok(
                 {
-                    "id": "proj1/MCPT-001/parent/proj1/MCPT-010",
-                    "attributes": {"role": "parent", "suspect": False},
-                    "relationships": {
-                        "workItem": {
-                            "data": {
-                                "type": "workitems",
-                                "id": "proj1/MCPT-010",
-                            }
+                    "data": [
+                        {
+                            "id": "proj1/MCPT-001/parent/proj1/MCPT-010",
+                            "attributes": {"role": "parent", "suspect": False},
+                            "relationships": {
+                                "workItem": {
+                                    "data": {
+                                        "type": "workitems",
+                                        "id": "proj1/MCPT-010",
+                                    }
+                                },
+                            },
                         },
-                    },
-                },
-            ],
-            "included": [
-                {
-                    "type": "workitems",
-                    "id": "proj1/MCPT-010",
-                    "attributes": {
-                        "title": "Parent Item",
-                        "type": "heading",
-                        "status": "open",
-                    },
-                    "relationships": {
-                        "module": {
-                            "data": {
-                                "type": "documents",
-                                "id": "proj1/Design/SRS",
-                            }
+                    ],
+                    "included": [
+                        {
+                            "type": "workitems",
+                            "id": "proj1/MCPT-010",
+                            "attributes": {
+                                "title": "Parent Item",
+                                "type": "heading",
+                                "status": "open",
+                            },
+                            "relationships": {
+                                "module": {
+                                    "data": {
+                                        "type": "documents",
+                                        "id": "proj1/Design/SRS",
+                                    }
+                                },
+                            },
                         },
-                    },
-                },
-            ],
-            "meta": {"totalCount": 1},
-        }
-
-        result = await list_work_item_links(
-            mock_ctx,
-            project_id="proj1",
-            work_item_id="MCPT-001",
-            direction="forward",
-            page_size=100,
-            page_number=1,
+                    ],
+                    "meta": {"totalCount": 1},
+                }
+            )
         )
+
+        with patch(_FORWARD_ENDPOINT, new=endpoint):
+            result = await list_work_item_links(
+                mock_ctx,
+                project_id="proj1",
+                work_item_id="MCPT-001",
+                direction="forward",
+                page_size=100,
+                page_number=1,
+            )
 
         assert isinstance(result, PaginatedResult)
         assert result.total_count == 1
@@ -146,46 +245,50 @@ class TestListWorkItemLinks:
     async def test_forward_signals_has_more_when_total_exceeds_page(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        # Page 1 of 5 items at page_size=2: has_more True since 2 * 1 < 5.
-        mock_client.get.return_value = {
-            "data": [
+        endpoint = AsyncMock(
+            return_value=_forward_ok(
                 {
-                    "id": f"proj1/MCPT-001/parent/proj1/MCPT-{i:03d}",
-                    "attributes": {"role": "parent", "suspect": False},
-                    "relationships": {
-                        "workItem": {
-                            "data": {
-                                "type": "workitems",
-                                "id": f"proj1/MCPT-{i:03d}",
-                            }
-                        },
-                    },
+                    "data": [
+                        {
+                            "id": f"proj1/MCPT-001/parent/proj1/MCPT-{i:03d}",
+                            "attributes": {"role": "parent", "suspect": False},
+                            "relationships": {
+                                "workItem": {
+                                    "data": {
+                                        "type": "workitems",
+                                        "id": f"proj1/MCPT-{i:03d}",
+                                    }
+                                },
+                            },
+                        }
+                        for i in range(2)
+                    ],
+                    "included": [
+                        {
+                            "type": "workitems",
+                            "id": f"proj1/MCPT-{i:03d}",
+                            "attributes": {
+                                "title": f"work item {i}",
+                                "type": "requirement",
+                                "status": "open",
+                            },
+                        }
+                        for i in range(2)
+                    ],
+                    "meta": {"totalCount": 5},
                 }
-                for i in range(2)
-            ],
-            "included": [
-                {
-                    "type": "workitems",
-                    "id": f"proj1/MCPT-{i:03d}",
-                    "attributes": {
-                        "title": f"work item {i}",
-                        "type": "requirement",
-                        "status": "open",
-                    },
-                }
-                for i in range(2)
-            ],
-            "meta": {"totalCount": 5},
-        }
-
-        result = await list_work_item_links(
-            mock_ctx,
-            project_id="proj1",
-            work_item_id="MCPT-001",
-            direction="forward",
-            page_size=2,
-            page_number=1,
+            )
         )
+
+        with patch(_FORWARD_ENDPOINT, new=endpoint):
+            result = await list_work_item_links(
+                mock_ctx,
+                project_id="proj1",
+                work_item_id="MCPT-001",
+                direction="forward",
+                page_size=2,
+                page_number=1,
+            )
 
         assert result.total_count == 5
         assert result.page == 1
@@ -196,67 +299,73 @@ class TestListWorkItemLinks:
     async def test_forward_passes_pagination_params(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        mock_client.get.return_value = {"data": []}
+        endpoint = AsyncMock(return_value=_forward_ok({"data": []}))
 
-        await list_work_item_links(
-            mock_ctx,
-            project_id="proj1",
-            work_item_id="MCPT-001",
-            direction="forward",
-            page_size=25,
-            page_number=3,
-        )
+        with patch(_FORWARD_ENDPOINT, new=endpoint):
+            await list_work_item_links(
+                mock_ctx,
+                project_id="proj1",
+                work_item_id="MCPT-001",
+                direction="forward",
+                page_size=25,
+                page_number=3,
+            )
 
-        calls = mock_client.get.call_args_list
-        assert len(calls) == 1
-        assert calls[0][0][0] == "/projects/proj1/workitems/MCPT-001/linkedworkitems"
-        params = calls[0][1]["params"]
-        assert params["fields[linkedworkitems]"] == "@all"
-        assert params["include"] == "workItem"
-        assert params["page[size]"] == 25
-        assert params["page[number]"] == 3
+        assert endpoint.call_args.args == ("proj1", "MCPT-001")
+        kwargs = endpoint.call_args.kwargs
+        fields = kwargs["fields"].to_dict()
+        assert fields["fields[linkedworkitems]"] == "@all"
+        assert "fields[workitems]" in fields
+        assert kwargs["include"] == "workItem"
+        assert kwargs["pagesize"] == 25
+        assert kwargs["pagenumber"] == 3
 
     async def test_back_returns_paginated_result(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        mock_client.get.return_value = {
-            "data": [
+        endpoint = AsyncMock(
+            return_value=_back_ok(
                 {
-                    "id": "proj1/MCPT-020",
-                    "attributes": {
-                        "title": "Related Item",
-                        "type": "requirement",
-                        "status": "draft",
-                    },
-                    "relationships": {
-                        "module": {
-                            "data": {
-                                "type": "documents",
-                                "id": "proj1/Requirements/SysRS",
-                            }
+                    "data": [
+                        {
+                            "id": "proj1/MCPT-020",
+                            "attributes": {
+                                "title": "Related Item",
+                                "type": "requirement",
+                                "status": "draft",
+                            },
+                            "relationships": {
+                                "module": {
+                                    "data": {
+                                        "type": "documents",
+                                        "id": "proj1/Requirements/SysRS",
+                                    }
+                                },
+                            },
                         },
-                    },
-                },
-                {
-                    "id": "proj1/MCPT-030",
-                    "attributes": {
-                        "title": "Verifier Item",
-                        "type": "testCase",
-                        "status": "approved",
-                    },
-                },
-            ],
-            "meta": {"totalCount": 2},
-        }
-
-        result = await list_work_item_links(
-            mock_ctx,
-            project_id="proj1",
-            work_item_id="MCPT-001",
-            direction="back",
-            page_size=100,
-            page_number=1,
+                        {
+                            "id": "proj1/MCPT-030",
+                            "attributes": {
+                                "title": "Verifier Item",
+                                "type": "testCase",
+                                "status": "approved",
+                            },
+                        },
+                    ],
+                    "meta": {"totalCount": 2},
+                }
+            )
         )
+
+        with patch(_BACK_ENDPOINT, new=endpoint):
+            result = await list_work_item_links(
+                mock_ctx,
+                project_id="proj1",
+                work_item_id="MCPT-001",
+                direction="back",
+                page_size=100,
+                page_number=1,
+            )
 
         assert isinstance(result, PaginatedResult)
         assert result.total_count == 2
@@ -277,38 +386,39 @@ class TestListWorkItemLinks:
     async def test_back_passes_pagination_params(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        mock_client.get.return_value = {"data": []}
+        endpoint = AsyncMock(return_value=_back_ok({"data": []}))
 
-        await list_work_item_links(
-            mock_ctx,
-            project_id="proj1",
-            work_item_id="MCPT-001",
-            direction="back",
-            page_size=10,
-            page_number=2,
-        )
+        with patch(_BACK_ENDPOINT, new=endpoint):
+            await list_work_item_links(
+                mock_ctx,
+                project_id="proj1",
+                work_item_id="MCPT-001",
+                direction="back",
+                page_size=10,
+                page_number=2,
+            )
 
-        calls = mock_client.get.call_args_list
-        assert len(calls) == 1
-        assert calls[0][0][0] == "/projects/proj1/workitems"
-        params = calls[0][1]["params"]
-        assert params["query"] == "linkedWorkItems:MCPT-001"
-        assert params["page[size]"] == 10
-        assert params["page[number]"] == 2
+        assert endpoint.call_args.args == ("proj1",)
+        kwargs = endpoint.call_args.kwargs
+        assert kwargs["fields"].to_dict()["fields[workitems]"]
+        assert kwargs["query"] == "linkedWorkItems:MCPT-001"
+        assert kwargs["pagesize"] == 10
+        assert kwargs["pagenumber"] == 2
 
     async def test_no_links_returns_empty_page(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        mock_client.get.return_value = {"data": []}
+        endpoint = AsyncMock(return_value=_forward_ok({"data": []}))
 
-        result = await list_work_item_links(
-            mock_ctx,
-            project_id="proj1",
-            work_item_id="MCPT-001",
-            direction="forward",
-            page_size=100,
-            page_number=1,
-        )
+        with patch(_FORWARD_ENDPOINT, new=endpoint):
+            result = await list_work_item_links(
+                mock_ctx,
+                project_id="proj1",
+                work_item_id="MCPT-001",
+                direction="forward",
+                page_size=100,
+                page_number=1,
+            )
 
         assert result.items == []
         assert result.total_count == 0
@@ -317,12 +427,12 @@ class TestListWorkItemLinks:
     async def test_forward_not_found_raises_value_error(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        mock_client.get.side_effect = PolarionNotFoundError(
-            "Not found",
-            status_code=404,
-        )
+        endpoint = AsyncMock(return_value=_error(HTTPStatus.NOT_FOUND, "Not found"))
 
-        with pytest.raises(ValueError, match="not found"):
+        with (
+            patch(_FORWARD_ENDPOINT, new=endpoint),
+            pytest.raises(ValueError, match="not found"),
+        ):
             await list_work_item_links(
                 mock_ctx,
                 project_id="proj1",
@@ -335,12 +445,12 @@ class TestListWorkItemLinks:
     async def test_back_not_found_raises_value_error(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        mock_client.get.side_effect = PolarionNotFoundError(
-            "Not found",
-            status_code=404,
-        )
+        endpoint = AsyncMock(return_value=_error(HTTPStatus.NOT_FOUND, "Not found"))
 
-        with pytest.raises(ValueError, match="not found"):
+        with (
+            patch(_BACK_ENDPOINT, new=endpoint),
+            pytest.raises(ValueError, match="not found"),
+        ):
             await list_work_item_links(
                 mock_ctx,
                 project_id="proj1",
@@ -353,12 +463,12 @@ class TestListWorkItemLinks:
     async def test_auth_error_raises_permission_error(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        mock_client.get.side_effect = PolarionAuthError(
-            "Forbidden",
-            status_code=403,
-        )
+        endpoint = AsyncMock(return_value=_error(HTTPStatus.FORBIDDEN, "Forbidden"))
 
-        with pytest.raises(PermissionError, match="POLARION_PAT"):
+        with (
+            patch(_FORWARD_ENDPOINT, new=endpoint),
+            pytest.raises(PermissionError, match="POLARION_PAT"),
+        ):
             await list_work_item_links(
                 mock_ctx,
                 project_id="proj1",
@@ -371,12 +481,14 @@ class TestListWorkItemLinks:
     async def test_back_polarion_error_raises_runtime_error(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        mock_client.get.side_effect = PolarionError(
-            "Boom",
-            status_code=500,
+        endpoint = AsyncMock(
+            return_value=_error(HTTPStatus.INTERNAL_SERVER_ERROR, "Boom")
         )
 
-        with pytest.raises(RuntimeError, match="Backlink query failed"):
+        with (
+            patch(_BACK_ENDPOINT, new=endpoint),
+            pytest.raises(RuntimeError, match="Backlink query failed"),
+        ):
             await list_work_item_links(
                 mock_ctx,
                 project_id="proj1",
@@ -386,12 +498,7 @@ class TestListWorkItemLinks:
                 page_number=1,
             )
 
-    async def test_direction_default_is_forward_in_registered_schema(
-        self,
-    ) -> None:
-        """Guard JSON-Schema default for ``direction`` — direct calls can't
-        exercise FastMCP default-injection; registered schema authoritative.
-        """
+    async def test_direction_default_is_forward_in_registered_schema(self) -> None:
         tools = await mcp.list_tools()
         tool = next(t for t in tools if t.name == "list_work_item_links")
         direction_schema = tool.parameters["properties"]["direction"]
@@ -416,8 +523,11 @@ class TestListWorkItemLinks:
         mock_client: AsyncMock,
         bad_id: str,
     ) -> None:
-        """Back-link Lucene query built from raw id; bad chars must abort."""
-        with pytest.raises(ValueError, match="Lucene"):
+        endpoint = AsyncMock(return_value=_back_ok({"data": []}))
+        with (
+            patch(_BACK_ENDPOINT, new=endpoint),
+            pytest.raises(ValueError, match="Lucene"),
+        ):
             await list_work_item_links(
                 mock_ctx,
                 project_id="proj1",
@@ -426,7 +536,7 @@ class TestListWorkItemLinks:
                 page_size=10,
                 page_number=1,
             )
-        mock_client.get.assert_not_called()
+        endpoint.assert_not_called()
 
 
 class TestBuildCreateLinksPayload:
@@ -435,9 +545,7 @@ class TestBuildCreateLinksPayload:
     def test_single_spec_minimal_skips_revision(self) -> None:
         payload = _build_create_links_payload(
             source_project_id="MyProj",
-            links=[
-                WorkItemLinkSpec(role="parent", target_work_item_id="MCPT-2"),
-            ],
+            links=[WorkItemLinkSpec(role="parent", target_work_item_id="MCPT-2")],
         )
 
         data = cast(list[dict[str, object]], payload["data"])
@@ -523,22 +631,20 @@ class TestBuildCreateLinksPayload:
 class TestCreateWorkItemLinksDryRun:
     """``create_work_item_links`` with ``dry_run=True``."""
 
-    @pytest.fixture(autouse=True)
-    def _stub_target_existence(self, mock_client: AsyncMock) -> None:
-        mock_client.get.side_effect = _echo_targets_exist
-
     async def test_dry_run_returns_payload_without_calling_post(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        result = await create_work_item_links(
-            mock_ctx,
-            project_id="MyProj",
-            work_item_id="MCPT-1",
-            links=[WorkItemLinkSpec(role="parent", target_work_item_id="MCPT-2")],
-            dry_run=True,
-        )
+        post_endpoint = AsyncMock(return_value=_post_ok({"data": []}))
+        with _guard_patches(), patch(_POST_ENDPOINT, new=post_endpoint):
+            result = await create_work_item_links(
+                mock_ctx,
+                project_id="MyProj",
+                work_item_id="MCPT-1",
+                links=[WorkItemLinkSpec(role="parent", target_work_item_id="MCPT-2")],
+                dry_run=True,
+            )
 
-        mock_client.post.assert_not_called()
+        post_endpoint.assert_not_called()
         assert isinstance(result, WorkItemLinksCreateResult)
         assert result.dry_run is True
         assert result.created is False
@@ -549,7 +655,6 @@ class TestCreateWorkItemLinksDryRun:
         assert attrs == {"role": "parent", "suspect": False}
         rels = cast(dict[str, object], item["relationships"])
         wi_rel = cast(dict[str, object], rels["workItem"])
-        # target_project_id default to source project_id when None.
         assert wi_rel["data"] == {"type": "workitems", "id": "MyProj/MCPT-2"}
 
 
@@ -559,9 +664,14 @@ class TestCreateWorkItemLinksTargetGuard:
     async def test_dry_run_missing_target_raises_without_post(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        mock_client.get.return_value = {"data": []}
+        target_endpoint = AsyncMock(return_value=_back_ok({"data": []}))
+        post_endpoint = AsyncMock(return_value=_post_ok({"data": []}))
 
-        with pytest.raises(ValueError, match="MyProj/MCPT-2"):
+        with (
+            patch(_TARGETS_ENDPOINT, new=target_endpoint),
+            patch(_POST_ENDPOINT, new=post_endpoint),
+            pytest.raises(ValueError, match="MyProj/MCPT-2"),
+        ):
             await create_work_item_links(
                 mock_ctx,
                 project_id="MyProj",
@@ -570,14 +680,19 @@ class TestCreateWorkItemLinksTargetGuard:
                 dry_run=True,
             )
 
-        mock_client.post.assert_not_called()
+        post_endpoint.assert_not_called()
 
     async def test_real_missing_target_raises_without_post(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        mock_client.get.return_value = {"data": []}
+        target_endpoint = AsyncMock(return_value=_back_ok({"data": []}))
+        post_endpoint = AsyncMock(return_value=_post_ok({"data": []}))
 
-        with pytest.raises(ValueError, match="dangling"):
+        with (
+            patch(_TARGETS_ENDPOINT, new=target_endpoint),
+            patch(_POST_ENDPOINT, new=post_endpoint),
+            pytest.raises(ValueError, match="dangling"),
+        ):
             await create_work_item_links(
                 mock_ctx,
                 project_id="MyProj",
@@ -586,31 +701,22 @@ class TestCreateWorkItemLinksTargetGuard:
                 dry_run=False,
             )
 
-        mock_client.post.assert_not_called()
+        post_endpoint.assert_not_called()
 
 
 class TestCreateWorkItemLinksRoleGuard:
     """Link-role guard run after target guard, before write."""
 
-    @staticmethod
-    def _stub(valid_roles: list[str]) -> object:
-        """GET stub: echo targets as existing, serve role enumeration."""
-
-        def fake_get(
-            path: str, *, params: dict[str, object] | None = None, **_: object
-        ) -> dict[str, object]:
-            if "/enumerations/" in path:
-                return _project_enum_get_response("workitem-link-role", valid_roles)
-            return _echo_targets_exist(path, params=params)
-
-        return fake_get
-
     async def test_unknown_role_raises_without_post(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        mock_client.get.side_effect = self._stub(["parent", "relates_to"])
+        post_endpoint = AsyncMock(return_value=_post_ok({"data": []}))
 
-        with pytest.raises(ValueError, match="ghost_role") as exc:
+        with (
+            _guard_patches(target_ids=["MCPT-2"], roles=["parent", "relates_to"]),
+            patch(_POST_ENDPOINT, new=post_endpoint),
+            pytest.raises(ValueError, match="ghost_role") as exc,
+        ):
             await create_work_item_links(
                 mock_ctx,
                 project_id="MyProj",
@@ -622,43 +728,54 @@ class TestCreateWorkItemLinksRoleGuard:
             )
 
         assert "relates_to" in str(exc.value)
-        mock_client.post.assert_not_called()
+        post_endpoint.assert_not_called()
 
     async def test_valid_role_proceeds_to_post(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        mock_client.get.side_effect = self._stub(["parent", "relates_to"])
-        mock_client.post.return_value = {
-            "data": [
-                {"type": "linkedworkitems", "id": "MyProj/MCPT-1/parent/MyProj/MCPT-2"}
-            ]
-        }
-
-        result = await create_work_item_links(
-            mock_ctx,
-            project_id="MyProj",
-            work_item_id="MCPT-1",
-            links=[WorkItemLinkSpec(role="parent", target_work_item_id="MCPT-2")],
-            dry_run=False,
+        post_endpoint = AsyncMock(
+            return_value=_post_ok(
+                {
+                    "data": [
+                        {
+                            "type": "linkedworkitems",
+                            "id": "MyProj/MCPT-1/parent/MyProj/MCPT-2",
+                        }
+                    ]
+                }
+            )
         )
 
+        with (
+            _guard_patches(target_ids=["MCPT-2"], roles=["parent", "relates_to"]),
+            patch(_POST_ENDPOINT, new=post_endpoint),
+        ):
+            result = await create_work_item_links(
+                mock_ctx,
+                project_id="MyProj",
+                work_item_id="MCPT-1",
+                links=[WorkItemLinkSpec(role="parent", target_work_item_id="MCPT-2")],
+                dry_run=False,
+            )
+
         assert result.created is True
-        mock_client.post.assert_called_once()
+        post_endpoint.assert_called_once()
 
     async def test_target_guard_runs_before_role_guard(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        # Target guard run first — its error surface before role enumeration.
-        def fake_get(
-            path: str, *, params: dict[str, object] | None = None, **_: object
-        ) -> dict[str, object]:
-            if "/enumerations/" in path:
-                raise AssertionError("role guard ran before the target guard")
-            return {"data": []}
+        target_endpoint = AsyncMock(return_value=_back_ok({"data": []}))
+        enum_endpoint = AsyncMock(
+            return_value=_enum_ok(_project_enum_get_response("x", []))
+        )
+        post_endpoint = AsyncMock(return_value=_post_ok({"data": []}))
 
-        mock_client.get.side_effect = fake_get
-
-        with pytest.raises(ValueError, match="MyProj/MCPT-2"):
+        with (
+            patch(_TARGETS_ENDPOINT, new=target_endpoint),
+            patch(_ENUM_ENDPOINT, new=enum_endpoint),
+            patch(_POST_ENDPOINT, new=post_endpoint),
+            pytest.raises(ValueError, match="MyProj/MCPT-2"),
+        ):
             await create_work_item_links(
                 mock_ctx,
                 project_id="MyProj",
@@ -669,43 +786,48 @@ class TestCreateWorkItemLinksRoleGuard:
                 dry_run=True,
             )
 
-        mock_client.post.assert_not_called()
+        enum_endpoint.assert_not_called()
+        post_endpoint.assert_not_called()
 
 
 class TestCreateWorkItemLinksHappyPath:
     """Successful ``create_work_item_links`` call."""
 
-    @pytest.fixture(autouse=True)
-    def _stub_target_existence(self, mock_client: AsyncMock) -> None:
-        mock_client.get.side_effect = _echo_targets_exist
-
     async def test_returns_composite_link_ids_on_201(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        mock_client.post.return_value = {
-            "data": [
+        post_endpoint = AsyncMock(
+            return_value=_post_ok(
                 {
-                    "type": "linkedworkitems",
-                    "id": "MyProj/MCPT-1/parent/MyProj/MCPT-2",
-                    "links": {"self": "..."},
-                },
-                {
-                    "type": "linkedworkitems",
-                    "id": "MyProj/MCPT-1/verifies/MyProj/MCPT-3",
-                },
-            ]
-        }
-
-        result = await create_work_item_links(
-            mock_ctx,
-            project_id="MyProj",
-            work_item_id="MCPT-1",
-            links=[
-                WorkItemLinkSpec(role="parent", target_work_item_id="MCPT-2"),
-                WorkItemLinkSpec(role="verifies", target_work_item_id="MCPT-3"),
-            ],
-            dry_run=False,
+                    "data": [
+                        {
+                            "type": "linkedworkitems",
+                            "id": "MyProj/MCPT-1/parent/MyProj/MCPT-2",
+                            "links": {"self": "..."},
+                        },
+                        {
+                            "type": "linkedworkitems",
+                            "id": "MyProj/MCPT-1/verifies/MyProj/MCPT-3",
+                        },
+                    ]
+                }
+            )
         )
+
+        with (
+            _guard_patches(target_ids=["MCPT-2", "MCPT-3"]),
+            patch(_POST_ENDPOINT, new=post_endpoint),
+        ):
+            result = await create_work_item_links(
+                mock_ctx,
+                project_id="MyProj",
+                work_item_id="MCPT-1",
+                links=[
+                    WorkItemLinkSpec(role="parent", target_work_item_id="MCPT-2"),
+                    WorkItemLinkSpec(role="verifies", target_work_item_id="MCPT-3"),
+                ],
+                dry_run=False,
+            )
 
         assert isinstance(result, WorkItemLinksCreateResult)
         assert result.created is True
@@ -719,121 +841,143 @@ class TestCreateWorkItemLinksHappyPath:
     async def test_post_called_with_correct_path_and_body(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        mock_client.post.return_value = {
-            "data": [
+        post_endpoint = AsyncMock(
+            return_value=_post_ok(
                 {
-                    "type": "linkedworkitems",
-                    "id": "MyProj/MCPT-1/relates_to/MyProj/MCPT-2",
+                    "data": [
+                        {
+                            "type": "linkedworkitems",
+                            "id": "MyProj/MCPT-1/relates_to/MyProj/MCPT-2",
+                        }
+                    ]
                 }
-            ]
-        }
-
-        await create_work_item_links(
-            mock_ctx,
-            project_id="MyProj",
-            work_item_id="MCPT-1",
-            links=[
-                WorkItemLinkSpec(role="relates_to", target_work_item_id="MCPT-2"),
-            ],
-            dry_run=False,
+            )
         )
 
-        args, kwargs = mock_client.post.call_args
-        assert args == ("/projects/MyProj/workitems/MCPT-1/linkedworkitems",)
-        body = kwargs["json"]
-        item = body["data"][0]
-        assert item["type"] == "linkedworkitems"
-        assert item["attributes"]["role"] == "relates_to"
-        assert item["relationships"]["workItem"]["data"]["id"] == "MyProj/MCPT-2"
+        with (
+            _guard_patches(target_ids=["MCPT-2"]),
+            patch(_POST_ENDPOINT, new=post_endpoint),
+        ):
+            await create_work_item_links(
+                mock_ctx,
+                project_id="MyProj",
+                work_item_id="MCPT-1",
+                links=[
+                    WorkItemLinkSpec(role="relates_to", target_work_item_id="MCPT-2"),
+                ],
+                dry_run=False,
+            )
+
+        assert post_endpoint.call_args.args == ("MyProj", "MCPT-1")
+        expected = _build_create_links_payload(
+            source_project_id="MyProj",
+            links=[WorkItemLinkSpec(role="relates_to", target_work_item_id="MCPT-2")],
+        )
+        body = post_endpoint.call_args.kwargs["body"].to_dict()
+        assert body == LinkedworkitemsListPostRequest.from_dict(expected).to_dict()
+        assert body["data"][0]["relationships"]["workItem"]["data"]["id"] == (
+            "MyProj/MCPT-2"
+        )
 
     async def test_cross_project_target_uses_explicit_target_project(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        mock_client.post.return_value = {
-            "data": [
+        post_endpoint = AsyncMock(
+            return_value=_post_ok(
                 {
-                    "type": "linkedworkitems",
-                    "id": "MyProj/MCPT-1/verifies/OtherProj/MCPT-9",
+                    "data": [
+                        {
+                            "type": "linkedworkitems",
+                            "id": "MyProj/MCPT-1/verifies/OtherProj/MCPT-9",
+                        }
+                    ]
                 }
-            ]
-        }
-
-        result = await create_work_item_links(
-            mock_ctx,
-            project_id="MyProj",
-            work_item_id="MCPT-1",
-            links=[
-                WorkItemLinkSpec(
-                    role="verifies",
-                    target_work_item_id="MCPT-9",
-                    target_project_id="OtherProj",
-                ),
-            ],
-            dry_run=False,
+            )
         )
 
+        with (
+            _guard_patches(target_ids=["MCPT-9"]),
+            patch(_POST_ENDPOINT, new=post_endpoint),
+        ):
+            result = await create_work_item_links(
+                mock_ctx,
+                project_id="MyProj",
+                work_item_id="MCPT-1",
+                links=[
+                    WorkItemLinkSpec(
+                        role="verifies",
+                        target_work_item_id="MCPT-9",
+                        target_project_id="OtherProj",
+                    ),
+                ],
+                dry_run=False,
+            )
+
         assert result.link_ids == ["MyProj/MCPT-1/verifies/OtherProj/MCPT-9"]
-        _, kwargs = mock_client.post.call_args
-        assert (
-            kwargs["json"]["data"][0]["relationships"]["workItem"]["data"]["id"]
-            == "OtherProj/MCPT-9"
+        body = post_endpoint.call_args.kwargs["body"].to_dict()
+        assert body["data"][0]["relationships"]["workItem"]["data"]["id"] == (
+            "OtherProj/MCPT-9"
         )
 
 
 class TestCreateWorkItemLinksErrorMapping:
     """Domain exceptions mapped at tool layer."""
 
-    @pytest.fixture(autouse=True)
-    def _stub_target_existence(self, mock_client: AsyncMock) -> None:
-        mock_client.get.side_effect = _echo_targets_exist
-
     async def test_401_raises_permission_error(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        mock_client.post.side_effect = PolarionAuthError("auth", status_code=401)
+        post_endpoint = AsyncMock(return_value=_error(HTTPStatus.UNAUTHORIZED, "auth"))
 
-        with pytest.raises(PermissionError):
+        with (
+            _guard_patches(),
+            patch(_POST_ENDPOINT, new=post_endpoint),
+            pytest.raises(PermissionError, match="POLARION_PAT"),
+        ):
             await create_work_item_links(
                 mock_ctx,
                 project_id="MyProj",
                 work_item_id="MCPT-1",
-                links=[
-                    WorkItemLinkSpec(role="parent", target_work_item_id="MCPT-2"),
-                ],
+                links=[WorkItemLinkSpec(role="parent", target_work_item_id="MCPT-2")],
                 dry_run=False,
             )
 
     async def test_404_raises_value_error(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        mock_client.post.side_effect = PolarionNotFoundError(
-            "not found", status_code=404
+        post_endpoint = AsyncMock(
+            return_value=_error(HTTPStatus.NOT_FOUND, "not found")
         )
 
-        with pytest.raises(ValueError, match="list_work_items"):
+        with (
+            _guard_patches(),
+            patch(_POST_ENDPOINT, new=post_endpoint),
+            pytest.raises(ValueError, match="list_work_items"),
+        ):
             await create_work_item_links(
                 mock_ctx,
                 project_id="MyProj",
                 work_item_id="MCPT-1",
-                links=[
-                    WorkItemLinkSpec(role="parent", target_work_item_id="MCPT-2"),
-                ],
+                links=[WorkItemLinkSpec(role="parent", target_work_item_id="MCPT-2")],
                 dry_run=False,
             )
 
     async def test_generic_polarion_error_raises_runtime_error(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        mock_client.post.side_effect = PolarionError("duplicate link", status_code=409)
+        post_endpoint = AsyncMock(
+            return_value=_error(HTTPStatus.CONFLICT, "duplicate link")
+        )
 
-        with pytest.raises(RuntimeError, match="create work item links"):
+        with (
+            _guard_patches(),
+            patch(_POST_ENDPOINT, new=post_endpoint),
+            pytest.raises(RuntimeError, match="create work item links"),
+        ):
             await create_work_item_links(
                 mock_ctx,
                 project_id="MyProj",
                 work_item_id="MCPT-1",
-                links=[
-                    WorkItemLinkSpec(role="parent", target_work_item_id="MCPT-2"),
-                ],
+                links=[WorkItemLinkSpec(role="parent", target_work_item_id="MCPT-2")],
                 dry_run=False,
             )
 
@@ -841,57 +985,66 @@ class TestCreateWorkItemLinksErrorMapping:
 class TestCreateWorkItemLinksResponseParsing:
     """Unexpected 2xx response shapes from Polarion."""
 
-    @pytest.fixture(autouse=True)
-    def _stub_target_existence(self, mock_client: AsyncMock) -> None:
-        mock_client.get.side_effect = _echo_targets_exist
-
     async def test_empty_data_array_raises_runtime_error(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        mock_client.post.return_value = {"data": []}
+        post_endpoint = AsyncMock(return_value=_post_ok({"data": []}))
 
-        with pytest.raises(RuntimeError, match="0 ids for 1 submitted"):
+        with (
+            _guard_patches(),
+            patch(_POST_ENDPOINT, new=post_endpoint),
+            pytest.raises(RuntimeError, match="0 ids for 1 submitted"),
+        ):
             await create_work_item_links(
                 mock_ctx,
                 project_id="MyProj",
                 work_item_id="MCPT-1",
-                links=[
-                    WorkItemLinkSpec(role="parent", target_work_item_id="MCPT-2"),
-                ],
+                links=[WorkItemLinkSpec(role="parent", target_work_item_id="MCPT-2")],
                 dry_run=False,
             )
 
     async def test_missing_id_field_raises_runtime_error(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        mock_client.post.return_value = {"data": [{"type": "linkedworkitems"}]}
+        post_endpoint = AsyncMock(
+            return_value=_post_ok({"data": [{"type": "linkedworkitems"}]})
+        )
 
-        with pytest.raises(RuntimeError, match="0 ids for 1 submitted"):
+        with (
+            _guard_patches(),
+            patch(_POST_ENDPOINT, new=post_endpoint),
+            pytest.raises(RuntimeError, match="0 ids for 1 submitted"),
+        ):
             await create_work_item_links(
                 mock_ctx,
                 project_id="MyProj",
                 work_item_id="MCPT-1",
-                links=[
-                    WorkItemLinkSpec(role="parent", target_work_item_id="MCPT-2"),
-                ],
+                links=[WorkItemLinkSpec(role="parent", target_work_item_id="MCPT-2")],
                 dry_run=False,
             )
 
     async def test_id_count_mismatch_raises_runtime_error(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        """Fewer returned ids than submitted links flag partial create."""
-        mock_client.post.return_value = {
-            "data": [
+        post_endpoint = AsyncMock(
+            return_value=_post_ok(
                 {
-                    "type": "linkedworkitems",
-                    "id": "MyProj/MCPT-1/parent/MyProj/MCPT-2",
+                    "data": [
+                        {
+                            "type": "linkedworkitems",
+                            "id": "MyProj/MCPT-1/parent/MyProj/MCPT-2",
+                        }
+                    ]
                 }
-            ]
-        }
+            )
+        )
 
-        with pytest.raises(
-            RuntimeError, match=r"1 ids for 2 submitted.*list_work_item_links"
+        with (
+            _guard_patches(target_ids=["MCPT-2", "MCPT-3"]),
+            patch(_POST_ENDPOINT, new=post_endpoint),
+            pytest.raises(
+                RuntimeError, match=r"1 ids for 2 submitted.*list_work_item_links"
+            ),
         ):
             await create_work_item_links(
                 mock_ctx,
@@ -969,10 +1122,7 @@ class TestBuildDeleteLinksPayload:
         assert link_ids == ["MyProj/MCPT-1/parent/MyProj/MCPT-2"]
         data = cast(list[dict[str, object]], payload["data"])
         assert data == [
-            {
-                "type": "linkedworkitems",
-                "id": "MyProj/MCPT-1/parent/MyProj/MCPT-2",
-            }
+            {"type": "linkedworkitems", "id": "MyProj/MCPT-1/parent/MyProj/MCPT-2"}
         ]
 
     def test_cross_project_composite_id(self) -> None:
@@ -1017,31 +1167,36 @@ class TestDeleteWorkItemLinksDryRun:
     async def test_dry_run_returns_payload_without_calling_delete(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        mock_client.get.return_value = _forward_links_response(
-            ["MyProj/MCPT-1/parent/MyProj/MCPT-2"]
+        guard_endpoint = AsyncMock(
+            return_value=_forward_ok(
+                _forward_links_response(["MyProj/MCPT-1/parent/MyProj/MCPT-2"])
+            )
         )
+        delete_endpoint = AsyncMock(return_value=_no_content())
 
-        result = await delete_work_item_links(
-            mock_ctx,
-            project_id="MyProj",
-            work_item_id="MCPT-1",
-            links=[
-                WorkItemLinkRef(role="parent", target_work_item_id="MCPT-2"),
-                WorkItemLinkRef(role="verifies", target_work_item_id="MCPT-3"),
-            ],
-            dry_run=True,
-        )
+        with (
+            patch(_LINK_GUARD_ENDPOINT, new=guard_endpoint),
+            patch(_DELETE_ENDPOINT, new=delete_endpoint),
+        ):
+            result = await delete_work_item_links(
+                mock_ctx,
+                project_id="MyProj",
+                work_item_id="MCPT-1",
+                links=[
+                    WorkItemLinkRef(role="parent", target_work_item_id="MCPT-2"),
+                    WorkItemLinkRef(role="verifies", target_work_item_id="MCPT-3"),
+                ],
+                dry_run=True,
+            )
 
-        mock_client.delete.assert_not_called()
+        delete_endpoint.assert_not_called()
         assert isinstance(result, WorkItemLinksDeleteResult)
         assert result.dry_run is True
         assert result.deleted is False
-        # link_ids always populated — reconstructed from input.
         assert result.link_ids == [
             "MyProj/MCPT-1/parent/MyProj/MCPT-2",
             "MyProj/MCPT-1/verifies/MyProj/MCPT-3",
         ]
-        # Pre-read run on dry_run so preview split accurate.
         assert result.deleted_link_ids == ["MyProj/MCPT-1/parent/MyProj/MCPT-2"]
         assert result.not_found_link_ids == ["MyProj/MCPT-1/verifies/MyProj/MCPT-3"]
         assert result.payload_preview is not None
@@ -1058,18 +1213,24 @@ class TestDeleteWorkItemLinksHappyPath:
     async def test_returns_deleted_true_on_204(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        mock_client.get.return_value = _forward_links_response(
-            ["MyProj/MCPT-1/parent/MyProj/MCPT-2"]
+        guard_endpoint = AsyncMock(
+            return_value=_forward_ok(
+                _forward_links_response(["MyProj/MCPT-1/parent/MyProj/MCPT-2"])
+            )
         )
-        mock_client.delete.return_value = {}
+        delete_endpoint = AsyncMock(return_value=_no_content())
 
-        result = await delete_work_item_links(
-            mock_ctx,
-            project_id="MyProj",
-            work_item_id="MCPT-1",
-            links=[WorkItemLinkRef(role="parent", target_work_item_id="MCPT-2")],
-            dry_run=False,
-        )
+        with (
+            patch(_LINK_GUARD_ENDPOINT, new=guard_endpoint),
+            patch(_DELETE_ENDPOINT, new=delete_endpoint),
+        ):
+            result = await delete_work_item_links(
+                mock_ctx,
+                project_id="MyProj",
+                work_item_id="MCPT-1",
+                links=[WorkItemLinkRef(role="parent", target_work_item_id="MCPT-2")],
+                dry_run=False,
+            )
 
         assert isinstance(result, WorkItemLinksDeleteResult)
         assert result.deleted is True
@@ -1082,39 +1243,51 @@ class TestDeleteWorkItemLinksHappyPath:
     async def test_matched_and_no_op_split_on_mixed_batch(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        mock_client.get.return_value = _forward_links_response(
-            ["MyProj/MCPT-1/parent/MyProj/MCPT-2"]
+        guard_endpoint = AsyncMock(
+            return_value=_forward_ok(
+                _forward_links_response(["MyProj/MCPT-1/parent/MyProj/MCPT-2"])
+            )
         )
-        mock_client.delete.return_value = {}
+        delete_endpoint = AsyncMock(return_value=_no_content())
 
-        result = await delete_work_item_links(
-            mock_ctx,
-            project_id="MyProj",
-            work_item_id="MCPT-1",
-            links=[
-                WorkItemLinkRef(role="parent", target_work_item_id="MCPT-2"),
-                WorkItemLinkRef(role="verifies", target_work_item_id="MCPT-3"),
-            ],
-            dry_run=False,
-        )
+        with (
+            patch(_LINK_GUARD_ENDPOINT, new=guard_endpoint),
+            patch(_DELETE_ENDPOINT, new=delete_endpoint),
+        ):
+            result = await delete_work_item_links(
+                mock_ctx,
+                project_id="MyProj",
+                work_item_id="MCPT-1",
+                links=[
+                    WorkItemLinkRef(role="parent", target_work_item_id="MCPT-2"),
+                    WorkItemLinkRef(role="verifies", target_work_item_id="MCPT-3"),
+                ],
+                dry_run=False,
+            )
 
-        mock_client.delete.assert_awaited_once()
+        delete_endpoint.assert_awaited_once()
         assert result.deleted_link_ids == ["MyProj/MCPT-1/parent/MyProj/MCPT-2"]
         assert result.not_found_link_ids == ["MyProj/MCPT-1/verifies/MyProj/MCPT-3"]
 
     async def test_full_miss_reports_all_not_found(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        mock_client.get.return_value = _forward_links_response([])
-        mock_client.delete.return_value = {}
-
-        result = await delete_work_item_links(
-            mock_ctx,
-            project_id="MyProj",
-            work_item_id="MCPT-1",
-            links=[WorkItemLinkRef(role="parent", target_work_item_id="MCPT-2")],
-            dry_run=False,
+        guard_endpoint = AsyncMock(
+            return_value=_forward_ok(_forward_links_response([]))
         )
+        delete_endpoint = AsyncMock(return_value=_no_content())
+
+        with (
+            patch(_LINK_GUARD_ENDPOINT, new=guard_endpoint),
+            patch(_DELETE_ENDPOINT, new=delete_endpoint),
+        ):
+            result = await delete_work_item_links(
+                mock_ctx,
+                project_id="MyProj",
+                work_item_id="MCPT-1",
+                links=[WorkItemLinkRef(role="parent", target_work_item_id="MCPT-2")],
+                dry_run=False,
+            )
 
         assert result.deleted_link_ids == []
         assert result.not_found_link_ids == ["MyProj/MCPT-1/parent/MyProj/MCPT-2"]
@@ -1122,23 +1295,37 @@ class TestDeleteWorkItemLinksHappyPath:
     async def test_delete_called_with_correct_path_and_body(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        mock_client.get.return_value = _forward_links_response([])
-        mock_client.delete.return_value = {}
+        guard_endpoint = AsyncMock(
+            return_value=_forward_ok(_forward_links_response([]))
+        )
+        delete_endpoint = AsyncMock(return_value=_no_content())
 
-        await delete_work_item_links(
-            mock_ctx,
-            project_id="MyProj",
-            work_item_id="MCPT-1",
+        with (
+            patch(_LINK_GUARD_ENDPOINT, new=guard_endpoint),
+            patch(_DELETE_ENDPOINT, new=delete_endpoint),
+        ):
+            await delete_work_item_links(
+                mock_ctx,
+                project_id="MyProj",
+                work_item_id="MCPT-1",
+                links=[
+                    WorkItemLinkRef(role="parent", target_work_item_id="MCPT-2"),
+                    WorkItemLinkRef(role="verifies", target_work_item_id="MCPT-3"),
+                ],
+                dry_run=False,
+            )
+
+        assert delete_endpoint.call_args.args == ("MyProj", "MCPT-1")
+        expected = _build_delete_links_payload(
+            source_project_id="MyProj",
+            source_work_item_id="MCPT-1",
             links=[
                 WorkItemLinkRef(role="parent", target_work_item_id="MCPT-2"),
                 WorkItemLinkRef(role="verifies", target_work_item_id="MCPT-3"),
             ],
-            dry_run=False,
-        )
-
-        args, kwargs = mock_client.delete.call_args
-        assert args == ("/projects/MyProj/workitems/MCPT-1/linkedworkitems",)
-        body = kwargs["json"]
+        )[1]
+        body = delete_endpoint.call_args.kwargs["body"].to_dict()
+        assert body == LinkedworkitemsListDeleteRequest.from_dict(expected).to_dict()
         ids = [item["id"] for item in body["data"]]
         assert ids == [
             "MyProj/MCPT-1/parent/MyProj/MCPT-2",
@@ -1148,16 +1335,22 @@ class TestDeleteWorkItemLinksHappyPath:
     async def test_target_project_defaults_to_source(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        mock_client.get.return_value = _forward_links_response([])
-        mock_client.delete.return_value = {}
-
-        result = await delete_work_item_links(
-            mock_ctx,
-            project_id="MyProj",
-            work_item_id="MCPT-1",
-            links=[WorkItemLinkRef(role="parent", target_work_item_id="MCPT-2")],
-            dry_run=False,
+        guard_endpoint = AsyncMock(
+            return_value=_forward_ok(_forward_links_response([]))
         )
+        delete_endpoint = AsyncMock(return_value=_no_content())
+
+        with (
+            patch(_LINK_GUARD_ENDPOINT, new=guard_endpoint),
+            patch(_DELETE_ENDPOINT, new=delete_endpoint),
+        ):
+            result = await delete_work_item_links(
+                mock_ctx,
+                project_id="MyProj",
+                work_item_id="MCPT-1",
+                links=[WorkItemLinkRef(role="parent", target_work_item_id="MCPT-2")],
+                dry_run=False,
+            )
 
         assert result.link_ids == ["MyProj/MCPT-1/parent/MyProj/MCPT-2"]
 
@@ -1168,73 +1361,91 @@ class TestDeleteWorkItemLinksErrorMapping:
     async def test_401_raises_permission_error(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        mock_client.get.return_value = _forward_links_response(
-            ["MyProj/MCPT-1/parent/MyProj/MCPT-2"]
+        guard_endpoint = AsyncMock(
+            return_value=_forward_ok(
+                _forward_links_response(["MyProj/MCPT-1/parent/MyProj/MCPT-2"])
+            )
         )
-        mock_client.delete.side_effect = PolarionAuthError("auth", status_code=401)
+        delete_endpoint = AsyncMock(
+            return_value=_error(HTTPStatus.UNAUTHORIZED, "auth")
+        )
 
-        with pytest.raises(PermissionError):
+        with (
+            patch(_LINK_GUARD_ENDPOINT, new=guard_endpoint),
+            patch(_DELETE_ENDPOINT, new=delete_endpoint),
+            pytest.raises(PermissionError, match="POLARION_PAT"),
+        ):
             await delete_work_item_links(
                 mock_ctx,
                 project_id="MyProj",
                 work_item_id="MCPT-1",
-                links=[
-                    WorkItemLinkRef(role="parent", target_work_item_id="MCPT-2"),
-                ],
+                links=[WorkItemLinkRef(role="parent", target_work_item_id="MCPT-2")],
                 dry_run=False,
             )
 
     async def test_404_raises_value_error_about_source_wi(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        """Path-level 404 = source WI missing; body-level 'link not found'
-        silently ignored by Polarion (confirmed on testdrive, 2026-05-22).
-        """
-        mock_client.get.return_value = _forward_links_response(
-            ["MyProj/MCPT-1/parent/MyProj/MCPT-2"]
+        guard_endpoint = AsyncMock(
+            return_value=_forward_ok(
+                _forward_links_response(["MyProj/MCPT-1/parent/MyProj/MCPT-2"])
+            )
         )
-        mock_client.delete.side_effect = PolarionNotFoundError(
-            "not found", status_code=404
+        delete_endpoint = AsyncMock(
+            return_value=_error(HTTPStatus.NOT_FOUND, "not found")
         )
 
-        with pytest.raises(ValueError, match="Source work item 'MCPT-1' not found"):
+        with (
+            patch(_LINK_GUARD_ENDPOINT, new=guard_endpoint),
+            patch(_DELETE_ENDPOINT, new=delete_endpoint),
+            pytest.raises(ValueError, match="Source work item 'MCPT-1' not found"),
+        ):
             await delete_work_item_links(
                 mock_ctx,
                 project_id="MyProj",
                 work_item_id="MCPT-1",
-                links=[
-                    WorkItemLinkRef(role="parent", target_work_item_id="MCPT-2"),
-                ],
+                links=[WorkItemLinkRef(role="parent", target_work_item_id="MCPT-2")],
                 dry_run=False,
             )
 
     async def test_generic_polarion_error_raises_runtime_error(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        mock_client.get.return_value = _forward_links_response(
-            ["MyProj/MCPT-1/parent/MyProj/MCPT-2"]
+        guard_endpoint = AsyncMock(
+            return_value=_forward_ok(
+                _forward_links_response(["MyProj/MCPT-1/parent/MyProj/MCPT-2"])
+            )
         )
-        mock_client.delete.side_effect = PolarionError("server error", status_code=500)
+        delete_endpoint = AsyncMock(
+            return_value=_error(HTTPStatus.INTERNAL_SERVER_ERROR, "server error")
+        )
 
-        with pytest.raises(RuntimeError, match="delete work item links"):
+        with (
+            patch(_LINK_GUARD_ENDPOINT, new=guard_endpoint),
+            patch(_DELETE_ENDPOINT, new=delete_endpoint),
+            pytest.raises(RuntimeError, match="delete work item links"),
+        ):
             await delete_work_item_links(
                 mock_ctx,
                 project_id="MyProj",
                 work_item_id="MCPT-1",
-                links=[
-                    WorkItemLinkRef(role="parent", target_work_item_id="MCPT-2"),
-                ],
+                links=[WorkItemLinkRef(role="parent", target_work_item_id="MCPT-2")],
                 dry_run=False,
             )
 
     async def test_preread_404_raises_value_error_about_source_wi(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        mock_client.get.side_effect = PolarionNotFoundError(
-            "not found", status_code=404
+        guard_endpoint = AsyncMock(
+            return_value=_error(HTTPStatus.NOT_FOUND, "not found")
         )
+        delete_endpoint = AsyncMock(return_value=_no_content())
 
-        with pytest.raises(ValueError, match="Source work item 'MCPT-1' not found"):
+        with (
+            patch(_LINK_GUARD_ENDPOINT, new=guard_endpoint),
+            patch(_DELETE_ENDPOINT, new=delete_endpoint),
+            pytest.raises(ValueError, match="Source work item 'MCPT-1' not found"),
+        ):
             await delete_work_item_links(
                 mock_ctx,
                 project_id="MyProj",
@@ -1242,14 +1453,19 @@ class TestDeleteWorkItemLinksErrorMapping:
                 links=[WorkItemLinkRef(role="parent", target_work_item_id="MCPT-2")],
                 dry_run=False,
             )
-        mock_client.delete.assert_not_called()
+        delete_endpoint.assert_not_called()
 
     async def test_preread_401_raises_permission_error(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        mock_client.get.side_effect = PolarionAuthError("auth", status_code=401)
+        guard_endpoint = AsyncMock(return_value=_error(HTTPStatus.UNAUTHORIZED, "auth"))
+        delete_endpoint = AsyncMock(return_value=_no_content())
 
-        with pytest.raises(PermissionError):
+        with (
+            patch(_LINK_GUARD_ENDPOINT, new=guard_endpoint),
+            patch(_DELETE_ENDPOINT, new=delete_endpoint),
+            pytest.raises(PermissionError),
+        ):
             await delete_work_item_links(
                 mock_ctx,
                 project_id="MyProj",
@@ -1257,15 +1473,21 @@ class TestDeleteWorkItemLinksErrorMapping:
                 links=[WorkItemLinkRef(role="parent", target_work_item_id="MCPT-2")],
                 dry_run=False,
             )
-        mock_client.delete.assert_not_called()
+        delete_endpoint.assert_not_called()
 
     async def test_preread_unreachable_blocks_before_delete(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        """5xx pre-read fail closed -- delete never attempted."""
-        mock_client.get.side_effect = PolarionError("server error", status_code=500)
+        guard_endpoint = AsyncMock(
+            return_value=_error(HTTPStatus.INTERNAL_SERVER_ERROR, "server error")
+        )
+        delete_endpoint = AsyncMock(return_value=_no_content())
 
-        with pytest.raises(RuntimeError, match="Refusing the delete"):
+        with (
+            patch(_LINK_GUARD_ENDPOINT, new=guard_endpoint),
+            patch(_DELETE_ENDPOINT, new=delete_endpoint),
+            pytest.raises(RuntimeError, match="Refusing the delete"),
+        ):
             await delete_work_item_links(
                 mock_ctx,
                 project_id="MyProj",
@@ -1273,7 +1495,7 @@ class TestDeleteWorkItemLinksErrorMapping:
                 links=[WorkItemLinkRef(role="parent", target_work_item_id="MCPT-2")],
                 dry_run=False,
             )
-        mock_client.delete.assert_not_called()
+        delete_endpoint.assert_not_called()
 
 
 class TestDeleteWorkItemLinksFieldValidation:
@@ -1331,7 +1553,7 @@ class TestBuildUpdateLinkPayload:
     """Private ``_build_update_link_payload`` helper."""
 
     def test_composite_id_same_project(self) -> None:
-        link_id, path, payload = _build_update_link_payload(
+        link_id, target_project, payload = _build_update_link_payload(
             source_project_id="MyProj",
             source_work_item_id="MCPT-1",
             spec=WorkItemLinkUpdateSpec(
@@ -1340,15 +1562,13 @@ class TestBuildUpdateLinkPayload:
         )
 
         assert link_id == "MyProj/MCPT-1/parent/MyProj/MCPT-2"
-        assert path == (
-            "/projects/MyProj/workitems/MCPT-1/linkedworkitems/parent/MyProj/MCPT-2"
-        )
+        assert target_project == "MyProj"
         data = cast(dict[str, object], payload["data"])
         assert data["type"] == "linkedworkitems"
         assert data["id"] == link_id
 
     def test_cross_project_composite_id(self) -> None:
-        link_id, path, _payload = _build_update_link_payload(
+        link_id, target_project, _payload = _build_update_link_payload(
             source_project_id="MyProj",
             source_work_item_id="MCPT-1",
             spec=WorkItemLinkUpdateSpec(
@@ -1360,12 +1580,10 @@ class TestBuildUpdateLinkPayload:
         )
 
         assert link_id == "MyProj/MCPT-1/verifies/OtherProj/MCPT-9"
-        assert path == (
-            "/projects/MyProj/workitems/MCPT-1/linkedworkitems/verifies/OtherProj/MCPT-9"
-        )
+        assert target_project == "OtherProj"
 
     def test_suspect_only_omits_revision(self) -> None:
-        _link_id, _path, payload = _build_update_link_payload(
+        _link_id, _target_project, payload = _build_update_link_payload(
             source_project_id="MyProj",
             source_work_item_id="MCPT-1",
             spec=WorkItemLinkUpdateSpec(
@@ -1378,7 +1596,7 @@ class TestBuildUpdateLinkPayload:
         assert attributes == {"suspect": True}
 
     def test_revision_only_omits_suspect(self) -> None:
-        _link_id, _path, payload = _build_update_link_payload(
+        _link_id, _target_project, payload = _build_update_link_payload(
             source_project_id="MyProj",
             source_work_item_id="MCPT-1",
             spec=WorkItemLinkUpdateSpec(
@@ -1391,7 +1609,7 @@ class TestBuildUpdateLinkPayload:
         assert attributes == {"revision": "1234"}
 
     def test_both_attributes_present(self) -> None:
-        _link_id, _path, payload = _build_update_link_payload(
+        _link_id, _target_project, payload = _build_update_link_payload(
             source_project_id="MyProj",
             source_work_item_id="MCPT-1",
             spec=WorkItemLinkUpdateSpec(
@@ -1407,8 +1625,7 @@ class TestBuildUpdateLinkPayload:
         assert attributes == {"revision": "HEAD", "suspect": False}
 
     def test_suspect_false_is_emitted(self) -> None:
-        """``suspect=False`` is a real value (clear the flag), not omitted."""
-        _link_id, _path, payload = _build_update_link_payload(
+        _link_id, _target_project, payload = _build_update_link_payload(
             source_project_id="MyProj",
             source_work_item_id="MCPT-1",
             spec=WorkItemLinkUpdateSpec(
@@ -1427,19 +1644,22 @@ class TestUpdateWorkItemLinkDryRun:
     async def test_dry_run_returns_preview_without_calling_patch(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        result = await update_work_item_link(
-            mock_ctx,
-            project_id="MyProj",
-            work_item_id="MCPT-1",
-            role="parent",
-            target_work_item_id="MCPT-2",
-            target_project_id=None,
-            suspect=True,
-            revision=None,
-            dry_run=True,
-        )
+        patch_endpoint = AsyncMock(return_value=_no_content())
 
-        mock_client.patch.assert_not_called()
+        with patch(_PATCH_ENDPOINT, new=patch_endpoint):
+            result = await update_work_item_link(
+                mock_ctx,
+                project_id="MyProj",
+                work_item_id="MCPT-1",
+                role="parent",
+                target_work_item_id="MCPT-2",
+                target_project_id=None,
+                suspect=True,
+                revision=None,
+                dry_run=True,
+            )
+
+        patch_endpoint.assert_not_called()
         assert isinstance(result, WorkItemLinkUpdateResult)
         assert result.dry_run is True
         assert result.updated is False
@@ -1455,19 +1675,20 @@ class TestUpdateWorkItemLinkHappyPath:
     async def test_returns_updated_true_and_link_id(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        mock_client.patch.return_value = {}
+        patch_endpoint = AsyncMock(return_value=_no_content())
 
-        result = await update_work_item_link(
-            mock_ctx,
-            project_id="MyProj",
-            work_item_id="MCPT-1",
-            role="parent",
-            target_work_item_id="MCPT-2",
-            target_project_id=None,
-            suspect=False,
-            revision=None,
-            dry_run=False,
-        )
+        with patch(_PATCH_ENDPOINT, new=patch_endpoint):
+            result = await update_work_item_link(
+                mock_ctx,
+                project_id="MyProj",
+                work_item_id="MCPT-1",
+                role="parent",
+                target_work_item_id="MCPT-2",
+                target_project_id=None,
+                suspect=False,
+                revision=None,
+                dry_run=False,
+            )
 
         assert isinstance(result, WorkItemLinkUpdateResult)
         assert result.updated is True
@@ -1478,28 +1699,42 @@ class TestUpdateWorkItemLinkHappyPath:
     async def test_patch_called_with_correct_path_and_body(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        mock_client.patch.return_value = {}
+        patch_endpoint = AsyncMock(return_value=_no_content())
 
-        await update_work_item_link(
-            mock_ctx,
-            project_id="MyProj",
-            work_item_id="MCPT-1",
-            role="verifies",
-            target_work_item_id="MCPT-3",
-            target_project_id="OtherProj",
-            suspect=None,
-            revision="42",
-            dry_run=False,
-        )
+        with patch(_PATCH_ENDPOINT, new=patch_endpoint):
+            await update_work_item_link(
+                mock_ctx,
+                project_id="MyProj",
+                work_item_id="MCPT-1",
+                role="verifies",
+                target_work_item_id="MCPT-3",
+                target_project_id="OtherProj",
+                suspect=None,
+                revision="42",
+                dry_run=False,
+            )
 
-        mock_client.patch.assert_called_once()
-        args, kwargs = mock_client.patch.call_args
-        assert args == (
-            "/projects/MyProj/workitems/MCPT-1/linkedworkitems/verifies/OtherProj/MCPT-3",
+        assert patch_endpoint.call_args.args == (
+            "MyProj",
+            "MCPT-1",
+            "verifies",
+            "OtherProj",
+            "MCPT-3",
         )
-        data = cast(dict[str, object], kwargs["json"]["data"])
-        assert data["id"] == "MyProj/MCPT-1/verifies/OtherProj/MCPT-3"
-        assert data["attributes"] == {"revision": "42"}
+        expected = _build_update_link_payload(
+            source_project_id="MyProj",
+            source_work_item_id="MCPT-1",
+            spec=WorkItemLinkUpdateSpec(
+                role="verifies",
+                target_work_item_id="MCPT-3",
+                target_project_id="OtherProj",
+                revision="42",
+            ),
+        )[2]
+        body = patch_endpoint.call_args.kwargs["body"].to_dict()
+        assert body == LinkedworkitemsSinglePatchRequest.from_dict(expected).to_dict()
+        assert body["data"]["id"] == "MyProj/MCPT-1/verifies/OtherProj/MCPT-3"
+        assert body["data"]["attributes"] == {"revision": "42"}
 
 
 class TestUpdateWorkItemLinkErrors:
@@ -1508,11 +1743,14 @@ class TestUpdateWorkItemLinkErrors:
     async def test_not_found_raises_value_error(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        mock_client.patch.side_effect = PolarionNotFoundError(
-            "no such link", status_code=404
+        patch_endpoint = AsyncMock(
+            return_value=_error(HTTPStatus.NOT_FOUND, "no such link")
         )
 
-        with pytest.raises(ValueError, match="list_work_item_links"):
+        with (
+            patch(_PATCH_ENDPOINT, new=patch_endpoint),
+            pytest.raises(ValueError, match="list_work_item_links"),
+        ):
             await update_work_item_link(
                 mock_ctx,
                 project_id="MyProj",
@@ -1528,10 +1766,15 @@ class TestUpdateWorkItemLinkErrors:
     async def test_polarion_error_raises_runtime_error(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        mock_client.patch.side_effect = PolarionError("bad revision", status_code=400)
+        patch_endpoint = AsyncMock(
+            return_value=_error(HTTPStatus.BAD_REQUEST, "bad revision")
+        )
 
-        with pytest.raises(
-            RuntimeError, match=r"Failed to update work item link.*bad revision"
+        with (
+            patch(_PATCH_ENDPOINT, new=patch_endpoint),
+            pytest.raises(
+                RuntimeError, match=r"Failed to update work item link.*bad revision"
+            ),
         ):
             await update_work_item_link(
                 mock_ctx,
@@ -1552,9 +1795,12 @@ class TestUpdateWorkItemLinkAuthError:
     async def test_auth_error_raises_permission_error(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        mock_client.patch.side_effect = PolarionAuthError("auth", status_code=401)
+        patch_endpoint = AsyncMock(return_value=_error(HTTPStatus.UNAUTHORIZED, "auth"))
 
-        with pytest.raises(PermissionError):
+        with (
+            patch(_PATCH_ENDPOINT, new=patch_endpoint),
+            pytest.raises(PermissionError, match="POLARION_PAT"),
+        ):
             await update_work_item_link(
                 mock_ctx,
                 project_id="MyProj",
@@ -1597,8 +1843,11 @@ class TestUpdateWorkItemLinkFieldValidation:
     async def test_both_attributes_none_raises_value_error(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        """suspect=None and revision=None rejected before any PATCH."""
-        with pytest.raises(ValueError, match="at least one"):
+        patch_endpoint = AsyncMock(return_value=_no_content())
+        with (
+            patch(_PATCH_ENDPOINT, new=patch_endpoint),
+            pytest.raises(ValueError, match="at least one"),
+        ):
             await update_work_item_link(
                 mock_ctx,
                 project_id="MyProj",
@@ -1609,38 +1858,40 @@ class TestUpdateWorkItemLinkFieldValidation:
                 suspect=None,
                 revision=None,
             )
-        mock_client.patch.assert_not_called()
+        patch_endpoint.assert_not_called()
 
     async def test_suspect_only_accepted(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        mock_client.patch.return_value = {}
-        result = await update_work_item_link(
-            mock_ctx,
-            project_id="P",
-            work_item_id="P-1",
-            role="r",
-            target_work_item_id="P-2",
-            target_project_id=None,
-            suspect=True,
-            revision=None,
-            dry_run=False,
-        )
+        patch_endpoint = AsyncMock(return_value=_no_content())
+        with patch(_PATCH_ENDPOINT, new=patch_endpoint):
+            result = await update_work_item_link(
+                mock_ctx,
+                project_id="P",
+                work_item_id="P-1",
+                role="r",
+                target_work_item_id="P-2",
+                target_project_id=None,
+                suspect=True,
+                revision=None,
+                dry_run=False,
+            )
         assert result.updated is True
 
     async def test_revision_only_accepted(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        mock_client.patch.return_value = {}
-        result = await update_work_item_link(
-            mock_ctx,
-            project_id="P",
-            work_item_id="P-1",
-            role="r",
-            target_work_item_id="P-2",
-            target_project_id=None,
-            suspect=None,
-            revision="HEAD",
-            dry_run=False,
-        )
+        patch_endpoint = AsyncMock(return_value=_no_content())
+        with patch(_PATCH_ENDPOINT, new=patch_endpoint):
+            result = await update_work_item_link(
+                mock_ctx,
+                project_id="P",
+                work_item_id="P-1",
+                role="r",
+                target_work_item_id="P-2",
+                target_project_id=None,
+                suspect=None,
+                revision="HEAD",
+                dry_run=False,
+            )
         assert result.updated is True

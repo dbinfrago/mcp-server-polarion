@@ -5,15 +5,17 @@
 
 from __future__ import annotations
 
-from unittest.mock import AsyncMock
+from http import HTTPStatus
+from unittest.mock import AsyncMock, patch
 
 import pytest
-
-from polarion_mcp.core.exceptions import (
-    PolarionAuthError,
-    PolarionError,
-    PolarionNotFoundError,
+from polarion_rest_api_client.open_api_client.models import (
+    EnumerationsSingleGetResponse,
+    LinkedworkitemsListGetResponse,
+    WorkitemsListGetResponse,
 )
+from polarion_rest_api_client.open_api_client.types import Response
+
 from polarion_mcp.models import WorkItemLinkSpec
 from polarion_mcp.tools._shared.guard import (
     guard_hyperlink_roles,
@@ -25,6 +27,61 @@ from tests.polarion_mcp.tools._shared.guard._builders import (
     project_enum_response,
     workitems_response,
 )
+
+_TARGETS_ENDPOINT = (
+    "polarion_mcp.tools._shared.guard._targets.get_work_items.asyncio_detailed"
+)
+_ENUM_ENDPOINT = (
+    "polarion_mcp.tools._shared.guard.enums.get_project_enumeration.asyncio_detailed"
+)
+_LINKS_ENDPOINT = (
+    "polarion_mcp.tools._shared.guard.links.get_linked_work_items.asyncio_detailed"
+)
+
+
+def _ok(
+    model: WorkitemsListGetResponse
+    | EnumerationsSingleGetResponse
+    | LinkedworkitemsListGetResponse,
+) -> Response[
+    WorkitemsListGetResponse
+    | EnumerationsSingleGetResponse
+    | LinkedworkitemsListGetResponse
+]:
+    return Response(status_code=HTTPStatus.OK, content=b"", headers={}, parsed=model)
+
+
+def _error(status: HTTPStatus, detail: str) -> Response[object]:
+    return Response(
+        status_code=status,
+        content=f'{{"errors":[{{"detail":"{detail}"}}]}}'.encode(),
+        headers={},
+        parsed=None,
+    )
+
+
+def _workitems_model(project_id: str, short_ids: list[str]) -> WorkitemsListGetResponse:
+    return WorkitemsListGetResponse.from_dict(workitems_response(project_id, short_ids))
+
+
+def _project_enum_model(
+    enum_name: str, ids: list[str]
+) -> EnumerationsSingleGetResponse:
+    return EnumerationsSingleGetResponse.from_dict(
+        project_enum_response(enum_name, ids)
+    )
+
+
+def _linkedworkitems_model(
+    composite_ids: list[str],
+) -> LinkedworkitemsListGetResponse:
+    """JSON:API forward-link page; ids = 5-segment composite form."""
+    return LinkedworkitemsListGetResponse.from_dict(
+        {
+            "data": [{"type": "linkedworkitems", "id": cid} for cid in composite_ids],
+            "meta": {"totalCount": len(composite_ids)},
+        }
+    )
 
 
 def _link(target: str, *, project: str | None = None) -> WorkItemLinkSpec:
@@ -41,25 +98,31 @@ class TestGuardWorkItemLinkTargets:
     async def test_all_targets_exist_one_get_per_project(
         self, mock_client: AsyncMock
     ) -> None:
-        mock_client.get.return_value = workitems_response("P", ["A", "B"])
+        endpoint = AsyncMock(return_value=_ok(_workitems_model("P", ["A", "B"])))
 
-        await guard_work_item_link_targets(mock_client, "P", [_link("A"), _link("B")])
+        with patch(_TARGETS_ENDPOINT, new=endpoint):
+            await guard_work_item_link_targets(
+                mock_client, "P", [_link("A"), _link("B")]
+            )
 
-        mock_client.get.assert_awaited_once()
-        path, kwargs = (
-            mock_client.get.call_args.args[0],
-            mock_client.get.call_args.kwargs,
-        )
-        assert path == "/projects/P/workitems"
-        assert kwargs["params"]["query"] == "id:(A B)"
-        assert kwargs["params"]["fields[workitems]"] == "id"
+        endpoint.assert_awaited_once()
+        args = endpoint.call_args.args
+        kwargs = endpoint.call_args.kwargs
+        assert args == ("P",)
+        assert kwargs["query"] == "id:(A B)"
+        assert kwargs["fields"].to_dict()["fields[workitems]"] == "id"
+        assert kwargs["pagesize"] == 100
+        assert kwargs["pagenumber"] == 1
 
     async def test_missing_target_raises_value_error(
         self, mock_client: AsyncMock
     ) -> None:
-        mock_client.get.return_value = workitems_response("P", ["A"])
+        endpoint = AsyncMock(return_value=_ok(_workitems_model("P", ["A"])))
 
-        with pytest.raises(ValueError, match="P/B") as exc:
+        with (
+            patch(_TARGETS_ENDPOINT, new=endpoint),
+            pytest.raises(ValueError, match="P/B") as exc,
+        ):
             await guard_work_item_link_targets(
                 mock_client, "P", [_link("A"), _link("B")]
             )
@@ -68,32 +131,38 @@ class TestGuardWorkItemLinkTargets:
 
     async def test_cross_project_two_gets(self, mock_client: AsyncMock) -> None:
         responses = {
-            "P": workitems_response("P", ["A"]),
-            "Q": workitems_response("Q", ["X"]),
+            "P": _workitems_model("P", ["A"]),
+            "Q": _workitems_model("Q", ["X"]),
         }
 
-        async def fake_get(path: str, **kwargs: object) -> dict[str, object]:
-            project = path.split("/")[2]
-            return responses[project]
+        async def fake_endpoint(
+            project_id: str, **kwargs: object
+        ) -> Response[WorkitemsListGetResponse]:
+            return _ok(responses[project_id])
 
-        mock_client.get.side_effect = fake_get
+        endpoint = AsyncMock(side_effect=fake_endpoint)
 
-        await guard_work_item_link_targets(
-            mock_client, "P", [_link("A"), _link("X", project="Q")]
-        )
+        with patch(_TARGETS_ENDPOINT, new=endpoint):
+            await guard_work_item_link_targets(
+                mock_client, "P", [_link("A"), _link("X", project="Q")]
+            )
 
-        assert mock_client.get.await_count == 2
+        assert endpoint.await_count == 2
 
     async def test_missing_in_cross_project_is_caught(
         self, mock_client: AsyncMock
     ) -> None:
-        async def fake_get(path: str, **kwargs: object) -> dict[str, object]:
-            project = path.split("/")[2]
-            return workitems_response(project, ["A"] if project == "P" else [])
+        async def fake_endpoint(
+            project_id: str, **kwargs: object
+        ) -> Response[WorkitemsListGetResponse]:
+            return _ok(_workitems_model(project_id, ["A"] if project_id == "P" else []))
 
-        mock_client.get.side_effect = fake_get
+        endpoint = AsyncMock(side_effect=fake_endpoint)
 
-        with pytest.raises(ValueError, match="Q/X"):
+        with (
+            patch(_TARGETS_ENDPOINT, new=endpoint),
+            pytest.raises(ValueError, match="Q/X"),
+        ):
             await guard_work_item_link_targets(
                 mock_client, "P", [_link("A"), _link("X", project="Q")]
             )
@@ -101,57 +170,72 @@ class TestGuardWorkItemLinkTargets:
     async def test_chunks_above_page_size(self, mock_client: AsyncMock) -> None:
         ids = sorted(f"WI-{n}" for n in range(150))
 
-        async def fake_get(path: str, **kwargs: object) -> dict[str, object]:
-            query = str(kwargs["params"]["query"])  # type: ignore[index]
-            chunk = query.removeprefix("id:(").removesuffix(")").split()
-            return workitems_response("P", chunk)
+        async def fake_endpoint(
+            project_id: str, **kwargs: object
+        ) -> Response[WorkitemsListGetResponse]:
+            chunk = str(kwargs["query"]).removeprefix("id:(").removesuffix(")").split()
+            return _ok(_workitems_model(project_id, chunk))
 
-        mock_client.get.side_effect = fake_get
+        endpoint = AsyncMock(side_effect=fake_endpoint)
 
-        await guard_work_item_link_targets(mock_client, "P", [_link(i) for i in ids])
+        with patch(_TARGETS_ENDPOINT, new=endpoint):
+            await guard_work_item_link_targets(
+                mock_client, "P", [_link(i) for i in ids]
+            )
 
-        assert mock_client.get.await_count == 2
-        queries = [
-            str(call.kwargs["params"]["query"])
-            for call in mock_client.get.await_args_list
-        ]
+        assert endpoint.await_count == 2
+        queries = [str(call.kwargs["query"]) for call in endpoint.await_args_list]
         assert [q.count(" ") + 1 for q in queries] == [100, 50]
 
     async def test_cache_hit_second_call_makes_zero_http_calls(
         self, mock_client: AsyncMock
     ) -> None:
-        mock_client.get.return_value = workitems_response("P", ["A"])
+        endpoint = AsyncMock(return_value=_ok(_workitems_model("P", ["A"])))
 
-        await guard_work_item_link_targets(mock_client, "P", [_link("A")])
-        assert mock_client.get.await_count == 1
+        with patch(_TARGETS_ENDPOINT, new=endpoint):
+            await guard_work_item_link_targets(mock_client, "P", [_link("A")])
+            assert endpoint.await_count == 1
 
-        mock_client.get.reset_mock()
-        await guard_work_item_link_targets(mock_client, "P", [_link("A")])
+            endpoint.reset_mock()
+            await guard_work_item_link_targets(mock_client, "P", [_link("A")])
 
-        mock_client.get.assert_not_awaited()
+        endpoint.assert_not_awaited()
 
     async def test_unreachable_backend_blocks_write(
         self, mock_client: AsyncMock
     ) -> None:
-        mock_client.get.side_effect = PolarionError("backend down")
+        endpoint = AsyncMock(
+            return_value=_error(HTTPStatus.INTERNAL_SERVER_ERROR, "down")
+        )
 
-        with pytest.raises(RuntimeError, match="Refusing the write"):
+        with (
+            patch(_TARGETS_ENDPOINT, new=endpoint),
+            pytest.raises(RuntimeError, match="Refusing the write"),
+        ):
             await guard_work_item_link_targets(mock_client, "P", [_link("A")])
 
     async def test_auth_error_raises_permission_error(
         self, mock_client: AsyncMock
     ) -> None:
-        mock_client.get.side_effect = PolarionAuthError("forbidden", status_code=403)
+        endpoint = AsyncMock(return_value=_error(HTTPStatus.FORBIDDEN, "forbidden"))
 
-        with pytest.raises(PermissionError, match="lacks permission"):
+        with (
+            patch(_TARGETS_ENDPOINT, new=endpoint),
+            pytest.raises(PermissionError, match="lacks permission"),
+        ):
             await guard_work_item_link_targets(mock_client, "P", [_link("A")])
 
     async def test_missing_target_project_raises_value_error(
         self, mock_client: AsyncMock
     ) -> None:
-        mock_client.get.side_effect = PolarionNotFoundError("no such project")
+        endpoint = AsyncMock(
+            return_value=_error(HTTPStatus.NOT_FOUND, "no such project")
+        )
 
-        with pytest.raises(ValueError, match="P/A"):
+        with (
+            patch(_TARGETS_ENDPOINT, new=endpoint),
+            pytest.raises(ValueError, match="P/A"),
+        ):
             await guard_work_item_link_targets(mock_client, "P", [_link("A")])
 
 
@@ -159,20 +243,28 @@ class TestGuardWorkItemLinkRoles:
     """Link-role guard for ``create_work_item_links``."""
 
     async def test_valid_role_passes(self, mock_client: AsyncMock) -> None:
-        mock_client.get.return_value = project_enum_response(
-            "workitem-link-role", ["parent", "relates_to"]
+        endpoint = AsyncMock(
+            return_value=_ok(
+                _project_enum_model("workitem-link-role", ["parent", "relates_to"])
+            )
         )
 
-        await guard_work_item_link_roles(mock_client, "P", ["relates_to", "parent"])
+        with patch(_ENUM_ENDPOINT, new=endpoint):
+            await guard_work_item_link_roles(mock_client, "P", ["relates_to", "parent"])
 
     async def test_unknown_role_raises_with_options(
         self, mock_client: AsyncMock
     ) -> None:
-        mock_client.get.return_value = project_enum_response(
-            "workitem-link-role", ["parent", "relates_to"]
+        endpoint = AsyncMock(
+            return_value=_ok(
+                _project_enum_model("workitem-link-role", ["parent", "relates_to"])
+            )
         )
 
-        with pytest.raises(ValueError, match="ghost_role") as exc:
+        with (
+            patch(_ENUM_ENDPOINT, new=endpoint),
+            pytest.raises(ValueError, match="ghost_role") as exc,
+        ):
             await guard_work_item_link_roles(mock_client, "P", ["ghost_role"])
 
         assert "relates_to" in str(exc.value)
@@ -180,38 +272,51 @@ class TestGuardWorkItemLinkRoles:
     async def test_dedup_one_get_for_repeated_roles(
         self, mock_client: AsyncMock
     ) -> None:
-        mock_client.get.return_value = project_enum_response(
-            "workitem-link-role", ["parent"]
+        endpoint = AsyncMock(
+            return_value=_ok(_project_enum_model("workitem-link-role", ["parent"]))
         )
 
-        await guard_work_item_link_roles(mock_client, "P", ["parent", "parent"])
+        with patch(_ENUM_ENDPOINT, new=endpoint):
+            await guard_work_item_link_roles(mock_client, "P", ["parent", "parent"])
 
-        mock_client.get.assert_awaited_once()
+        endpoint.assert_awaited_once()
 
     async def test_empty_roles_skip_check(self, mock_client: AsyncMock) -> None:
-        await guard_work_item_link_roles(mock_client, "P", [])
+        endpoint = AsyncMock()
 
-        mock_client.get.assert_not_awaited()
+        with patch(_ENUM_ENDPOINT, new=endpoint):
+            await guard_work_item_link_roles(mock_client, "P", [])
+
+        endpoint.assert_not_awaited()
 
     async def test_empty_option_set_defers(self, mock_client: AsyncMock) -> None:
-        mock_client.get.side_effect = PolarionNotFoundError("nope", status_code=404)
+        endpoint = AsyncMock(return_value=_error(HTTPStatus.NOT_FOUND, "nope"))
 
-        await guard_work_item_link_roles(mock_client, "P", ["anything"])
+        with patch(_ENUM_ENDPOINT, new=endpoint):
+            await guard_work_item_link_roles(mock_client, "P", ["anything"])
 
     async def test_unreachable_backend_blocks_write(
         self, mock_client: AsyncMock
     ) -> None:
-        mock_client.get.side_effect = PolarionError("backend down")
+        endpoint = AsyncMock(
+            return_value=_error(HTTPStatus.INTERNAL_SERVER_ERROR, "down")
+        )
 
-        with pytest.raises(RuntimeError, match="Refusing the write"):
+        with (
+            patch(_ENUM_ENDPOINT, new=endpoint),
+            pytest.raises(RuntimeError, match="Refusing the write"),
+        ):
             await guard_work_item_link_roles(mock_client, "P", ["relates_to"])
 
     async def test_auth_error_raises_permission_error(
         self, mock_client: AsyncMock
     ) -> None:
-        mock_client.get.side_effect = PolarionAuthError("forbidden", status_code=403)
+        endpoint = AsyncMock(return_value=_error(HTTPStatus.FORBIDDEN, "forbidden"))
 
-        with pytest.raises(PermissionError, match="lacks permission"):
+        with (
+            patch(_ENUM_ENDPOINT, new=endpoint),
+            pytest.raises(PermissionError, match="lacks permission"),
+        ):
             await guard_work_item_link_roles(mock_client, "P", ["relates_to"])
 
 
@@ -219,36 +324,39 @@ class TestGuardHyperlinkRoles:
     """Hyperlink-role guard for ``create_work_items`` / ``update_work_items``."""
 
     async def test_valid_role_passes(self, mock_client: AsyncMock) -> None:
-        mock_client.get.return_value = project_enum_response(
-            "hyperlink-role", ["ref_int", "ref_ext"]
+        endpoint = AsyncMock(
+            return_value=_ok(
+                _project_enum_model("hyperlink-role", ["ref_int", "ref_ext"])
+            )
         )
 
-        await guard_hyperlink_roles(mock_client, "P", ["ref_ext"])
+        with patch(_ENUM_ENDPOINT, new=endpoint):
+            await guard_hyperlink_roles(mock_client, "P", ["ref_ext"])
 
     async def test_unknown_role_raises_with_options(
         self, mock_client: AsyncMock
     ) -> None:
-        mock_client.get.return_value = project_enum_response(
-            "hyperlink-role", ["ref_int", "ref_ext"]
+        endpoint = AsyncMock(
+            return_value=_ok(
+                _project_enum_model("hyperlink-role", ["ref_int", "ref_ext"])
+            )
         )
 
-        with pytest.raises(ValueError, match="ghost") as exc:
+        with (
+            patch(_ENUM_ENDPOINT, new=endpoint),
+            pytest.raises(ValueError, match="ghost") as exc,
+        ):
             await guard_hyperlink_roles(mock_client, "P", ["ghost"])
 
         assert "ref_int" in str(exc.value)
 
     async def test_empty_roles_skip_check(self, mock_client: AsyncMock) -> None:
-        await guard_hyperlink_roles(mock_client, "P", [])
+        endpoint = AsyncMock()
 
-        mock_client.get.assert_not_awaited()
+        with patch(_ENUM_ENDPOINT, new=endpoint):
+            await guard_hyperlink_roles(mock_client, "P", [])
 
-
-def _linkedworkitems_response(composite_ids: list[str]) -> dict[str, object]:
-    """JSON:API forward-link page; ids = 5-segment composite form."""
-    return {
-        "data": [{"type": "linkedworkitems", "id": cid} for cid in composite_ids],
-        "meta": {"totalCount": len(composite_ids)},
-    }
+        endpoint.assert_not_awaited()
 
 
 class TestPartitionDeleteLinks:
@@ -257,20 +365,25 @@ class TestPartitionDeleteLinks:
     async def test_splits_matched_and_not_found_preserving_order(
         self, mock_client: AsyncMock
     ) -> None:
-        mock_client.get.return_value = _linkedworkitems_response(
-            ["P/MCPT-1/parent/P/MCPT-2", "P/MCPT-1/relates_to/P/MCPT-9"]
+        endpoint = AsyncMock(
+            return_value=_ok(
+                _linkedworkitems_model(
+                    ["P/MCPT-1/parent/P/MCPT-2", "P/MCPT-1/relates_to/P/MCPT-9"]
+                )
+            )
         )
 
-        matched, not_found = await partition_delete_links(
-            mock_client,
-            "P",
-            "MCPT-1",
-            [
-                "P/MCPT-1/relates_to/P/MCPT-9",
-                "P/MCPT-1/verifies/P/MCPT-3",
-                "P/MCPT-1/parent/P/MCPT-2",
-            ],
-        )
+        with patch(_LINKS_ENDPOINT, new=endpoint):
+            matched, not_found = await partition_delete_links(
+                mock_client,
+                "P",
+                "MCPT-1",
+                [
+                    "P/MCPT-1/relates_to/P/MCPT-9",
+                    "P/MCPT-1/verifies/P/MCPT-3",
+                    "P/MCPT-1/parent/P/MCPT-2",
+                ],
+            )
 
         assert matched == [
             "P/MCPT-1/relates_to/P/MCPT-9",
@@ -279,46 +392,53 @@ class TestPartitionDeleteLinks:
         assert not_found == ["P/MCPT-1/verifies/P/MCPT-3"]
 
     async def test_reads_only_id_field(self, mock_client: AsyncMock) -> None:
-        mock_client.get.return_value = _linkedworkitems_response([])
+        endpoint = AsyncMock(return_value=_ok(_linkedworkitems_model([])))
 
-        await partition_delete_links(
-            mock_client, "P", "MCPT-1", ["P/MCPT-1/parent/P/MCPT-2"]
-        )
+        with patch(_LINKS_ENDPOINT, new=endpoint):
+            await partition_delete_links(
+                mock_client, "P", "MCPT-1", ["P/MCPT-1/parent/P/MCPT-2"]
+            )
 
-        path, kwargs = (
-            mock_client.get.call_args.args[0],
-            mock_client.get.call_args.kwargs,
-        )
-        assert path == "/projects/P/workitems/MCPT-1/linkedworkitems"
-        assert kwargs["params"]["fields[linkedworkitems]"] == "id"
+        args = endpoint.call_args.args
+        kwargs = endpoint.call_args.kwargs
+        assert args == ("P", "MCPT-1")
+        assert kwargs["fields"].to_dict()["fields[linkedworkitems]"] == "id"
+        assert kwargs["pagesize"] == 100
+        assert kwargs["pagenumber"] == 1
 
     async def test_paginates_above_page_size(self, mock_client: AsyncMock) -> None:
         full = [f"P/MCPT-1/relates_to/P/WI-{n}" for n in range(100)]
         tail = ["P/MCPT-1/relates_to/P/WI-100"]
 
-        async def fake_get(path: str, **kwargs: object) -> dict[str, object]:
-            page = kwargs["params"]["page[number]"]  # type: ignore[index]
-            return _linkedworkitems_response(full if page == 1 else tail)
+        async def fake_endpoint(
+            project_id: str, work_item_id: str, **kwargs: object
+        ) -> Response[LinkedworkitemsListGetResponse]:
+            page = kwargs["pagenumber"]
+            return _ok(_linkedworkitems_model(full if page == 1 else tail))
 
-        mock_client.get.side_effect = fake_get
+        endpoint = AsyncMock(side_effect=fake_endpoint)
 
-        matched, not_found = await partition_delete_links(
-            mock_client,
-            "P",
-            "MCPT-1",
-            ["P/MCPT-1/relates_to/P/WI-100"],
-        )
+        with patch(_LINKS_ENDPOINT, new=endpoint):
+            matched, not_found = await partition_delete_links(
+                mock_client,
+                "P",
+                "MCPT-1",
+                ["P/MCPT-1/relates_to/P/WI-100"],
+            )
 
-        assert mock_client.get.await_count == 2
+        assert endpoint.await_count == 2
         assert matched == ["P/MCPT-1/relates_to/P/WI-100"]
         assert not_found == []
 
     async def test_source_wi_404_raises_value_error(
         self, mock_client: AsyncMock
     ) -> None:
-        mock_client.get.side_effect = PolarionNotFoundError("not found")
+        endpoint = AsyncMock(return_value=_error(HTTPStatus.NOT_FOUND, "not found"))
 
-        with pytest.raises(ValueError, match="Source work item 'MCPT-1' not found"):
+        with (
+            patch(_LINKS_ENDPOINT, new=endpoint),
+            pytest.raises(ValueError, match="Source work item 'MCPT-1' not found"),
+        ):
             await partition_delete_links(
                 mock_client,
                 "P",
@@ -329,9 +449,9 @@ class TestPartitionDeleteLinks:
     async def test_auth_error_raises_permission_error(
         self, mock_client: AsyncMock
     ) -> None:
-        mock_client.get.side_effect = PolarionAuthError("auth")
+        endpoint = AsyncMock(return_value=_error(HTTPStatus.FORBIDDEN, "auth"))
 
-        with pytest.raises(PermissionError):
+        with patch(_LINKS_ENDPOINT, new=endpoint), pytest.raises(PermissionError):
             await partition_delete_links(
                 mock_client,
                 "P",
@@ -342,9 +462,14 @@ class TestPartitionDeleteLinks:
     async def test_unreachable_backend_blocks_with_runtime_error(
         self, mock_client: AsyncMock
     ) -> None:
-        mock_client.get.side_effect = PolarionError("backend down")
+        endpoint = AsyncMock(
+            return_value=_error(HTTPStatus.INTERNAL_SERVER_ERROR, "down")
+        )
 
-        with pytest.raises(RuntimeError, match="Refusing the delete"):
+        with (
+            patch(_LINKS_ENDPOINT, new=endpoint),
+            pytest.raises(RuntimeError, match="Refusing the delete"),
+        ):
             await partition_delete_links(
                 mock_client,
                 "P",

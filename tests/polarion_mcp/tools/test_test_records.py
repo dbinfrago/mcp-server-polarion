@@ -8,17 +8,34 @@ create/update payloads and guards, error mapping, field bounds.
 from __future__ import annotations
 
 import inspect
+from collections.abc import Mapping
+from http import HTTPStatus
 from typing import Annotated, get_type_hints
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from polarion_rest_api_client.open_api_client.models import (
+    EnumerationsSingleGetResponse,
+    WorkitemsListGetResponse,
+)
+from polarion_rest_api_client.open_api_client.models import (
+    TestrecordsListGetResponse as _TestrecordsListGetResponseModel,
+)
+from polarion_rest_api_client.open_api_client.models import (
+    TestrecordsListPatchRequest as _TestrecordsListPatchRequestModel,
+)
+from polarion_rest_api_client.open_api_client.models import (
+    TestrecordsListPostRequest as _TestrecordsListPostRequestModel,
+)
+from polarion_rest_api_client.open_api_client.models import (
+    TestrecordsListPostResponse as _TestrecordsListPostResponseModel,
+)
+from polarion_rest_api_client.open_api_client.models import (
+    TestrecordsSingleGetResponse as _TestrecordsSingleGetResponseModel,
+)
+from polarion_rest_api_client.open_api_client.types import UNSET, Response
 from pydantic import TypeAdapter, ValidationError
 
-from polarion_mcp.core.exceptions import (
-    PolarionAuthError,
-    PolarionError,
-    PolarionNotFoundError,
-)
 from polarion_mcp.models import (
     PaginatedResult,
     TestRecordCreateSpec,
@@ -40,6 +57,81 @@ from tests.polarion_mcp.tools._shared.guard._builders import (
     workitems_response,
 )
 
+_LIST_ENDPOINT = "polarion_mcp.tools.test_records.get_test_records.asyncio_detailed"
+_GET_ENDPOINT = (
+    "polarion_mcp.tools.test_records.get_test_record_endpoint.asyncio_detailed"
+)
+_POST_ENDPOINT = "polarion_mcp.tools.test_records.post_test_records.asyncio_detailed"
+_PATCH_ENDPOINT = "polarion_mcp.tools.test_records.patch_test_records.asyncio_detailed"
+_ENUM_ENDPOINT = (
+    "polarion_mcp.tools._shared.guard.enums.get_project_enumeration.asyncio_detailed"
+)
+_WORKITEMS_ENDPOINT = (
+    "polarion_mcp.tools._shared.guard._targets.get_work_items.asyncio_detailed"
+)
+
+
+def _list_ok(body: Mapping[str, object]) -> Response[_TestrecordsListGetResponseModel]:
+    return Response(
+        status_code=HTTPStatus.OK,
+        content=b"",
+        headers={},
+        parsed=_TestrecordsListGetResponseModel.from_dict(dict(body)),
+    )
+
+
+def _single_ok(
+    body: Mapping[str, object],
+) -> Response[_TestrecordsSingleGetResponseModel]:
+    return Response(
+        status_code=HTTPStatus.OK,
+        content=b"",
+        headers={},
+        parsed=_TestrecordsSingleGetResponseModel.from_dict(dict(body)),
+    )
+
+
+def _post_ok(body: Mapping[str, object]) -> Response[_TestrecordsListPostResponseModel]:
+    return Response(
+        status_code=HTTPStatus.OK,
+        content=b"",
+        headers={},
+        parsed=_TestrecordsListPostResponseModel.from_dict(dict(body)),
+    )
+
+
+def _enum_ok(body: Mapping[str, object]) -> Response[EnumerationsSingleGetResponse]:
+    return Response(
+        status_code=HTTPStatus.OK,
+        content=b"",
+        headers={},
+        parsed=EnumerationsSingleGetResponse.from_dict(dict(body)),
+    )
+
+
+def _workitems_ok(body: Mapping[str, object]) -> Response[WorkitemsListGetResponse]:
+    return Response(
+        status_code=HTTPStatus.OK,
+        content=b"",
+        headers={},
+        parsed=WorkitemsListGetResponse.from_dict(dict(body)),
+    )
+
+
+def _no_content() -> Response[object]:
+    return Response(
+        status_code=HTTPStatus.NO_CONTENT, content=b"", headers={}, parsed=None
+    )
+
+
+def _error(status: HTTPStatus, detail: str) -> Response[object]:
+    return Response(
+        status_code=status,
+        content=f'{{"errors":[{{"detail":"{detail}"}}]}}'.encode(),
+        headers={},
+        parsed=None,
+    )
+
 
 class TestListTestRecords:
     """``list_test_records`` tool."""
@@ -47,7 +139,7 @@ class TestListTestRecords:
     async def test_returns_test_records(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        mock_client.get.return_value = {
+        body = {
             "data": [
                 {
                     "type": "testrecords",
@@ -90,14 +182,15 @@ class TestListTestRecords:
             # offset estimate.
         }
 
-        result = await list_test_records(
-            mock_ctx,
-            project_id="proj1",
-            test_run_id="TR-001",
-            result=None,
-            page_size=100,
-            page_number=1,
-        )
+        with patch(_LIST_ENDPOINT, new=AsyncMock(return_value=_list_ok(body))):
+            result = await list_test_records(
+                mock_ctx,
+                project_id="proj1",
+                test_run_id="TR-001",
+                result=None,
+                page_size=100,
+                page_number=1,
+            )
 
         assert isinstance(result, PaginatedResult)
         assert len(result.items) == 2
@@ -109,7 +202,7 @@ class TestListTestRecords:
         assert first.test_case_id == "proj1/TC-42"
         assert first.iteration == 0
         assert first.result == "failed"
-        assert first.executed == "2026-06-01T10:00:00Z"
+        assert first.executed == "2026-06-01T10:00:00+00:00"
         assert first.duration == 12.5
         assert first.executed_by_name == "Devember X"
         assert first.defect_id == "proj1/DEF-7"
@@ -127,69 +220,73 @@ class TestListTestRecords:
     async def test_sparse_fieldset_and_includes_requested(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        mock_client.get.return_value = {"data": []}
+        endpoint = AsyncMock(return_value=_list_ok({"data": []}))
 
-        await list_test_records(
-            mock_ctx,
-            project_id="proj1",
-            test_run_id="TR-001",
-            result=None,
-            page_size=100,
-            page_number=1,
-        )
+        with patch(_LIST_ENDPOINT, new=endpoint):
+            await list_test_records(
+                mock_ctx,
+                project_id="proj1",
+                test_run_id="TR-001",
+                result=None,
+                page_size=100,
+                page_number=1,
+            )
 
-        args, kwargs = mock_client.get.call_args
-        assert args[0] == "/projects/proj1/testruns/TR-001/testrecords"
-        params = kwargs["params"]
+        args, kwargs = endpoint.call_args
+        assert args == ("proj1", "TR-001")
+        params = kwargs["fields"].to_dict()
         # Sparse fieldset drop relationships -- all three named explicit.
         assert "testCase" in params["fields[testrecords]"]
         assert "executedBy" in params["fields[testrecords]"]
         assert "defect" in params["fields[testrecords]"]
-        assert params["include"] == "executedBy"
+        assert kwargs["include"] == "executedBy"
         assert params["fields[users]"] == "name"
 
     async def test_result_filter_forwarded(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        mock_client.get.return_value = {"data": []}
+        endpoint = AsyncMock(return_value=_list_ok({"data": []}))
 
-        await list_test_records(
-            mock_ctx,
-            project_id="proj1",
-            test_run_id="TR-001",
-            result="failed",
-            page_size=100,
-            page_number=1,
-        )
+        with patch(_LIST_ENDPOINT, new=endpoint):
+            await list_test_records(
+                mock_ctx,
+                project_id="proj1",
+                test_run_id="TR-001",
+                result="failed",
+                page_size=100,
+                page_number=1,
+            )
 
-        _, kwargs = mock_client.get.call_args
-        assert kwargs["params"]["testResultId"] == "failed"
+        _, kwargs = endpoint.call_args
+        assert kwargs["test_result_id"] == "failed"
 
     async def test_result_none_omits_param(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        mock_client.get.return_value = {"data": []}
+        endpoint = AsyncMock(return_value=_list_ok({"data": []}))
 
-        await list_test_records(
-            mock_ctx,
-            project_id="proj1",
-            test_run_id="TR-001",
-            result=None,
-            page_size=100,
-            page_number=1,
-        )
+        with patch(_LIST_ENDPOINT, new=endpoint):
+            await list_test_records(
+                mock_ctx,
+                project_id="proj1",
+                test_run_id="TR-001",
+                result=None,
+                page_size=100,
+                page_number=1,
+            )
 
-        _, kwargs = mock_client.get.call_args
-        assert "testResultId" not in kwargs["params"]
+        _, kwargs = endpoint.call_args
+        assert kwargs["test_result_id"] is UNSET
 
     async def test_run_not_found_raises_value_error(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        mock_client.get.side_effect = PolarionNotFoundError(
-            "Not found", status_code=404
-        )
+        endpoint = AsyncMock(return_value=_error(HTTPStatus.NOT_FOUND, "Not found"))
 
-        with pytest.raises(ValueError, match="not found"):
+        with (
+            patch(_LIST_ENDPOINT, new=endpoint),
+            pytest.raises(ValueError, match="not found"),
+        ):
             await list_test_records(
                 mock_ctx,
                 project_id="proj1",
@@ -202,9 +299,9 @@ class TestListTestRecords:
     async def test_auth_error_raises_permission_error(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        mock_client.get.side_effect = PolarionAuthError("auth", status_code=401)
+        endpoint = AsyncMock(return_value=_error(HTTPStatus.UNAUTHORIZED, "auth"))
 
-        with pytest.raises(PermissionError):
+        with patch(_LIST_ENDPOINT, new=endpoint), pytest.raises(PermissionError):
             await list_test_records(
                 mock_ctx,
                 project_id="proj1",
@@ -217,9 +314,14 @@ class TestListTestRecords:
     async def test_other_error_raises_runtime_error(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        mock_client.get.side_effect = PolarionError("boom", status_code=500)
+        endpoint = AsyncMock(
+            return_value=_error(HTTPStatus.INTERNAL_SERVER_ERROR, "boom")
+        )
 
-        with pytest.raises(RuntimeError, match="boom"):
+        with (
+            patch(_LIST_ENDPOINT, new=endpoint),
+            pytest.raises(RuntimeError, match="boom"),
+        ):
             await list_test_records(
                 mock_ctx,
                 project_id="proj1",
@@ -387,7 +489,11 @@ class TestUpdateTestRecords:
             TestRecordUpdateSpec(record_id="proj1/TR-1/proj1/WI-1/0", result="failed"),
         ]
 
-        with pytest.raises(ValueError, match=r"Duplicate record_id\(s\)"):
+        endpoint = AsyncMock(return_value=_no_content())
+        with (
+            patch(_PATCH_ENDPOINT, new=endpoint),
+            pytest.raises(ValueError, match=r"Duplicate record_id\(s\)"),
+        ):
             await update_test_records(
                 mock_ctx,
                 project_id="proj1",
@@ -396,51 +502,67 @@ class TestUpdateTestRecords:
                 dry_run=False,
             )
 
-        mock_client.get.assert_not_awaited()
-        mock_client.patch.assert_not_awaited()
+        endpoint.assert_not_called()
 
     async def test_minimal_update_patches_and_returns_ids(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        mock_client.patch.return_value = None
+        endpoint = AsyncMock(return_value=_no_content())
 
-        result = await update_test_records(
-            mock_ctx,
-            project_id="proj1",
-            test_run_id="TR-1",
-            items=[
-                TestRecordUpdateSpec(
-                    record_id="proj1/TR-1/proj1/WI-1/0", comment="Looks fine"
-                )
-            ],
-            dry_run=False,
-        )
+        enum_endpoint = AsyncMock(return_value=_enum_ok(_result_enum_response([])))
+        with (
+            patch(_ENUM_ENDPOINT, new=enum_endpoint),
+            patch(_PATCH_ENDPOINT, new=endpoint),
+        ):
+            result = await update_test_records(
+                mock_ctx,
+                project_id="proj1",
+                test_run_id="TR-1",
+                items=[
+                    TestRecordUpdateSpec(
+                        record_id="proj1/TR-1/proj1/WI-1/0", comment="Looks fine"
+                    )
+                ],
+                dry_run=False,
+            )
 
         assert result.updated is True
         assert result.dry_run is False
         assert result.record_ids == ["proj1/TR-1/proj1/WI-1/0"]
         assert result.payload_preview is None
         # Comment-only update needs zero guard traffic.
-        mock_client.get.assert_not_awaited()
-        args, kwargs = mock_client.patch.await_args
-        assert args[0] == "/projects/proj1/testruns/TR-1/testrecords"
-        data = kwargs["json"]["data"]
+        enum_endpoint.assert_not_called()
+        assert endpoint.call_args.args == ("proj1", "TR-1")
+        expected = _build_update_test_records_payload(
+            project_id="proj1",
+            specs=[
+                TestRecordUpdateSpec(
+                    record_id="proj1/TR-1/proj1/WI-1/0", comment="Looks fine"
+                )
+            ],
+        )
+        assert endpoint.call_args.kwargs["body"].to_dict() == (
+            _TestrecordsListPatchRequestModel.from_dict(expected).to_dict()
+        )
+        data = endpoint.call_args.kwargs["body"].to_dict()["data"]
         assert data[0]["id"] == "proj1/TR-1/proj1/WI-1/0"
 
     async def test_dry_run_returns_payload_without_patching(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        result = await update_test_records(
-            mock_ctx,
-            project_id="proj1",
-            test_run_id="TR-1",
-            items=[
-                TestRecordUpdateSpec(
-                    record_id="proj1/TR-1/proj1/WI-1/0", comment="Preview me"
-                )
-            ],
-            dry_run=True,
-        )
+        endpoint = AsyncMock(return_value=_no_content())
+        with patch(_PATCH_ENDPOINT, new=endpoint):
+            result = await update_test_records(
+                mock_ctx,
+                project_id="proj1",
+                test_run_id="TR-1",
+                items=[
+                    TestRecordUpdateSpec(
+                        record_id="proj1/TR-1/proj1/WI-1/0", comment="Preview me"
+                    )
+                ],
+                dry_run=True,
+            )
 
         assert result.updated is False
         assert result.dry_run is True
@@ -448,14 +570,21 @@ class TestUpdateTestRecords:
         assert result.payload_preview is not None
         data = result.payload_preview["data"]
         assert isinstance(data, list)
-        mock_client.patch.assert_not_awaited()
+        endpoint.assert_not_called()
 
     async def test_dry_run_still_runs_guards(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        mock_client.get.return_value = _result_enum_response(["passed", "failed"])
+        enum_endpoint = AsyncMock(
+            return_value=_enum_ok(_result_enum_response(["passed", "failed"]))
+        )
 
-        with pytest.raises(ValueError, match="result"):
+        endpoint = AsyncMock(return_value=_no_content())
+        with (
+            patch(_ENUM_ENDPOINT, new=enum_endpoint),
+            patch(_PATCH_ENDPOINT, new=endpoint),
+            pytest.raises(ValueError, match="result"),
+        ):
             await update_test_records(
                 mock_ctx,
                 project_id="proj1",
@@ -468,14 +597,21 @@ class TestUpdateTestRecords:
                 dry_run=True,
             )
 
-        mock_client.patch.assert_not_awaited()
+        endpoint.assert_not_called()
 
     async def test_unknown_result_blocks_before_patch(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        mock_client.get.return_value = _result_enum_response(["passed", "failed"])
+        enum_endpoint = AsyncMock(
+            return_value=_enum_ok(_result_enum_response(["passed", "failed"]))
+        )
 
-        with pytest.raises(ValueError, match=r"items\[0\].*result"):
+        endpoint = AsyncMock(return_value=_no_content())
+        with (
+            patch(_ENUM_ENDPOINT, new=enum_endpoint),
+            patch(_PATCH_ENDPOINT, new=endpoint),
+            pytest.raises(ValueError, match=r"items\[0\].*result"),
+        ):
             await update_test_records(
                 mock_ctx,
                 project_id="proj1",
@@ -488,14 +624,21 @@ class TestUpdateTestRecords:
                 dry_run=False,
             )
 
-        mock_client.patch.assert_not_awaited()
+        endpoint.assert_not_called()
 
     async def test_defect_guard_blocks_before_patch(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        mock_client.get.return_value = _workitems_response("proj1", [])
+        workitems_endpoint = AsyncMock(
+            return_value=_workitems_ok(_workitems_response("proj1", []))
+        )
 
-        with pytest.raises(ValueError, match="proj1/WI-9"):
+        endpoint = AsyncMock(return_value=_no_content())
+        with (
+            patch(_WORKITEMS_ENDPOINT, new=workitems_endpoint),
+            patch(_PATCH_ENDPOINT, new=endpoint),
+            pytest.raises(ValueError, match="proj1/WI-9"),
+        ):
             await update_test_records(
                 mock_ctx,
                 project_id="proj1",
@@ -509,41 +652,54 @@ class TestUpdateTestRecords:
                 dry_run=False,
             )
 
-        mock_client.patch.assert_not_awaited()
+        endpoint.assert_not_called()
 
     async def test_bare_defect_id_guarded_and_sent_qualified(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
         # Bare defect id: guard + payload both use project-qualified id.
-        mock_client.get.return_value = _workitems_response("proj1", ["WI-9"])
-        mock_client.patch.return_value = None
-
-        result = await update_test_records(
-            mock_ctx,
-            project_id="proj1",
-            test_run_id="TR-1",
-            items=[
-                TestRecordUpdateSpec(
-                    record_id="proj1/TR-1/proj1/WI-1/0",
-                    defect_id="WI-9",
-                )
-            ],
-            dry_run=False,
+        workitems_endpoint = AsyncMock(
+            return_value=_workitems_ok(_workitems_response("proj1", ["WI-9"]))
         )
+        patch_endpoint = AsyncMock(return_value=_no_content())
+
+        with (
+            patch(_WORKITEMS_ENDPOINT, new=workitems_endpoint),
+            patch(_PATCH_ENDPOINT, new=patch_endpoint),
+        ):
+            result = await update_test_records(
+                mock_ctx,
+                project_id="proj1",
+                test_run_id="TR-1",
+                items=[
+                    TestRecordUpdateSpec(
+                        record_id="proj1/TR-1/proj1/WI-1/0",
+                        defect_id="WI-9",
+                    )
+                ],
+                dry_run=False,
+            )
 
         assert result.updated is True
-        _, get_kwargs = mock_client.get.await_args
-        assert "id:(WI-9)" in get_kwargs["params"]["query"]
-        _, patch_kwargs = mock_client.patch.await_args
-        defect = patch_kwargs["json"]["data"][0]["relationships"]["defect"]
+        assert workitems_endpoint.call_args.kwargs["query"] == "id:(WI-9)"
+        defect = patch_endpoint.call_args.kwargs["body"].to_dict()["data"][0][
+            "relationships"
+        ]["defect"]
         assert defect["data"]["id"] == "proj1/WI-9"
 
     async def test_per_item_error_names_offending_item(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        mock_client.get.return_value = _result_enum_response(["passed", "failed"])
+        enum_endpoint = AsyncMock(
+            return_value=_enum_ok(_result_enum_response(["passed", "failed"]))
+        )
 
-        with pytest.raises(ValueError, match=r"items\[1\]"):
+        endpoint = AsyncMock(return_value=_no_content())
+        with (
+            patch(_ENUM_ENDPOINT, new=enum_endpoint),
+            patch(_PATCH_ENDPOINT, new=endpoint),
+            pytest.raises(ValueError, match=r"items\[1\]"),
+        ):
             await update_test_records(
                 mock_ctx,
                 project_id="proj1",
@@ -559,12 +715,16 @@ class TestUpdateTestRecords:
                 dry_run=False,
             )
 
-        mock_client.patch.assert_not_awaited()
+        endpoint.assert_not_called()
 
     async def test_bad_prefix_record_id_rejected(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        with pytest.raises(ValueError, match=r"items\[0\]"):
+        endpoint = AsyncMock(return_value=_no_content())
+        with (
+            patch(_PATCH_ENDPOINT, new=endpoint),
+            pytest.raises(ValueError, match=r"items\[0\]"),
+        ):
             await update_test_records(
                 mock_ctx,
                 project_id="proj1",
@@ -577,13 +737,16 @@ class TestUpdateTestRecords:
                 dry_run=False,
             )
 
-        mock_client.get.assert_not_awaited()
-        mock_client.patch.assert_not_awaited()
+        endpoint.assert_not_called()
 
     async def test_bad_segment_count_record_id_rejected(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        with pytest.raises(ValueError, match=r"items\[0\]"):
+        endpoint = AsyncMock(return_value=_no_content())
+        with (
+            patch(_PATCH_ENDPOINT, new=endpoint),
+            pytest.raises(ValueError, match=r"items\[0\]"),
+        ):
             await update_test_records(
                 mock_ctx,
                 project_id="proj1",
@@ -596,17 +759,21 @@ class TestUpdateTestRecords:
                 dry_run=False,
             )
 
-        mock_client.get.assert_not_awaited()
-        mock_client.patch.assert_not_awaited()
+        endpoint.assert_not_called()
 
     async def test_run_not_found_raises_value_error(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        mock_client.patch.side_effect = PolarionNotFoundError(
-            "Not found", status_code=404
-        )
+        endpoint = AsyncMock(return_value=_error(HTTPStatus.NOT_FOUND, "Not found"))
 
-        with pytest.raises(ValueError, match="list_test_runs"):
+        enum_endpoint = AsyncMock(
+            return_value=_enum_ok(_result_enum_response(["passed"]))
+        )
+        with (
+            patch(_ENUM_ENDPOINT, new=enum_endpoint),
+            patch(_PATCH_ENDPOINT, new=endpoint),
+            pytest.raises(ValueError, match="list_test_runs"),
+        ):
             await update_test_records(
                 mock_ctx,
                 project_id="proj1",
@@ -625,11 +792,21 @@ class TestUpdateTestRecords:
         # Polarion 403 detail must surface: e-signature-configured run types
         # reject record writes with portal-only remedy — generic token hint
         # alone misleads.
-        mock_client.patch.side_effect = PolarionAuthError(
-            "cannot be executed without providing an e-signature", status_code=403
+        endpoint = AsyncMock(
+            return_value=_error(
+                HTTPStatus.FORBIDDEN,
+                "cannot be executed without providing an e-signature",
+            )
         )
 
-        with pytest.raises(PermissionError, match="without providing an e-signature"):
+        with (
+            patch(
+                _ENUM_ENDPOINT,
+                new=AsyncMock(return_value=_enum_ok(_result_enum_response(["passed"]))),
+            ),
+            patch(_PATCH_ENDPOINT, new=endpoint),
+            pytest.raises(PermissionError, match="without providing an e-signature"),
+        ):
             await update_test_records(
                 mock_ctx,
                 project_id="proj1",
@@ -646,11 +823,21 @@ class TestUpdateTestRecords:
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
         # Live-verified: unknown record id -- whole-batch 400, not 404.
-        mock_client.patch.side_effect = PolarionError(
-            "Test Record 'proj1/TR-1/proj1/WI-1/0' was not found", status_code=400
+        endpoint = AsyncMock(
+            return_value=_error(
+                HTTPStatus.BAD_REQUEST,
+                "Test Record 'proj1/TR-1/proj1/WI-1/0' was not found",
+            )
         )
 
-        with pytest.raises(RuntimeError, match="was not found"):
+        with (
+            patch(
+                _ENUM_ENDPOINT,
+                new=AsyncMock(return_value=_enum_ok(_result_enum_response(["passed"]))),
+            ),
+            patch(_PATCH_ENDPOINT, new=endpoint),
+            pytest.raises(RuntimeError, match="was not found"),
+        ):
             await update_test_records(
                 mock_ctx,
                 project_id="proj1",
@@ -739,15 +926,16 @@ class TestGetTestRecord:
     async def test_returns_test_record_detail_with_comment_html(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        mock_client.get.return_value = _record_detail_response()
+        endpoint = AsyncMock(return_value=_single_ok(_record_detail_response()))
 
-        result = await get_test_record(
-            mock_ctx,
-            project_id="proj1",
-            test_run_id="TR-100",
-            test_case_id="proj1/TC-42",
-            iteration=0,
-        )
+        with patch(_GET_ENDPOINT, new=endpoint):
+            result = await get_test_record(
+                mock_ctx,
+                project_id="proj1",
+                test_run_id="TR-100",
+                test_case_id="proj1/TC-42",
+                iteration=0,
+            )
 
         assert isinstance(result, TestRecordDetail)
         assert result.project_id == "proj1"
@@ -755,7 +943,7 @@ class TestGetTestRecord:
         assert result.test_case_id == "proj1/TC-42"
         assert result.iteration == 0
         assert result.result == "failed"
-        assert result.executed == "2026-06-01T10:00:00Z"
+        assert result.executed == "2026-06-01T10:00:00+00:00"
         assert result.duration == 12.5
         assert result.executed_by_id == "devemberx"
         assert result.executed_by_name == "Devember X"
@@ -769,22 +957,23 @@ class TestGetTestRecord:
     async def test_request_params_and_encoded_path(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        mock_client.get.return_value = _record_detail_response()
+        endpoint = AsyncMock(return_value=_single_ok(_record_detail_response()))
 
-        await get_test_record(
-            mock_ctx,
-            project_id="proj1",
-            test_run_id="TR-100",
-            test_case_id="proj1/TC-42",
-            iteration=0,
-        )
+        with patch(_GET_ENDPOINT, new=endpoint):
+            await get_test_record(
+                mock_ctx,
+                project_id="proj1",
+                test_run_id="TR-100",
+                test_case_id="proj1/TC-42",
+                iteration=0,
+            )
 
-        args, kwargs = mock_client.get.call_args
-        assert args[0] == "/projects/proj1/testruns/TR-100/testrecords/proj1/TC-42/0"
-        params = kwargs["params"]
-        assert params["fields[testrecords]"] == TEST_RECORD_DETAIL_FIELDS
-        assert params["include"] == "executedBy"
-        assert params["fields[users]"] == "name"
+        args, kwargs = endpoint.call_args
+        assert args == ("proj1", "TR-100", "proj1", "TC-42", "0")
+        fields = kwargs["fields"].to_dict()
+        assert fields["fields[testrecords]"] == TEST_RECORD_DETAIL_FIELDS
+        assert kwargs["include"] == "executedBy"
+        assert fields["fields[users]"] == "name"
 
     async def test_test_case_id_without_slash_raises_before_http(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
@@ -798,16 +987,19 @@ class TestGetTestRecord:
                 iteration=0,
             )
 
-        mock_client.get.assert_not_called()
+        endpoint = AsyncMock(return_value=_single_ok(_record_detail_response()))
+        with patch(_GET_ENDPOINT, new=endpoint):
+            endpoint.assert_not_called()
 
     async def test_not_found_raises_value_error(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        mock_client.get.side_effect = PolarionNotFoundError(
-            "Not found", status_code=404
-        )
+        endpoint = AsyncMock(return_value=_error(HTTPStatus.NOT_FOUND, "Not found"))
 
-        with pytest.raises(ValueError, match="list_test_records"):
+        with (
+            patch(_GET_ENDPOINT, new=endpoint),
+            pytest.raises(ValueError, match="list_test_records"),
+        ):
             await get_test_record(
                 mock_ctx,
                 project_id="proj1",
@@ -819,9 +1011,9 @@ class TestGetTestRecord:
     async def test_auth_error_raises_permission_error(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        mock_client.get.side_effect = PolarionAuthError("auth", status_code=401)
+        endpoint = AsyncMock(return_value=_error(HTTPStatus.UNAUTHORIZED, "auth"))
 
-        with pytest.raises(PermissionError):
+        with patch(_GET_ENDPOINT, new=endpoint), pytest.raises(PermissionError):
             await get_test_record(
                 mock_ctx,
                 project_id="proj1",
@@ -833,9 +1025,14 @@ class TestGetTestRecord:
     async def test_other_error_raises_runtime_error(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        mock_client.get.side_effect = PolarionError("boom", status_code=500)
+        endpoint = AsyncMock(
+            return_value=_error(HTTPStatus.INTERNAL_SERVER_ERROR, "boom")
+        )
 
-        with pytest.raises(RuntimeError, match="boom"):
+        with (
+            patch(_GET_ENDPOINT, new=endpoint),
+            pytest.raises(RuntimeError, match="boom"),
+        ):
             await get_test_record(
                 mock_ctx,
                 project_id="proj1",
@@ -847,15 +1044,16 @@ class TestGetTestRecord:
     async def test_non_dict_data_falls_back_to_empty_detail(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        mock_client.get.return_value = {"data": []}
+        endpoint = AsyncMock(return_value=_single_ok({"data": []}))
 
-        result = await get_test_record(
-            mock_ctx,
-            project_id="proj1",
-            test_run_id="TR-100",
-            test_case_id="proj1/TC-42",
-            iteration=0,
-        )
+        with patch(_GET_ENDPOINT, new=endpoint):
+            result = await get_test_record(
+                mock_ctx,
+                project_id="proj1",
+                test_run_id="TR-100",
+                test_case_id="proj1/TC-42",
+                iteration=0,
+            )
 
         assert result.project_id == "proj1"
         assert result.test_run_id == "TR-100"
@@ -997,7 +1195,11 @@ class TestCreateTestRecords:
     async def test_duplicate_test_case_id_rejected_before_any_request(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        with pytest.raises(ValueError, match=r"Duplicate test_case_id\(s\)"):
+        endpoint = AsyncMock(return_value=_post_ok({"data": []}))
+        with (
+            patch(_POST_ENDPOINT, new=endpoint),
+            pytest.raises(ValueError, match=r"Duplicate test_case_id\(s\)"),
+        ):
             await create_test_records(
                 mock_ctx,
                 project_id="proj1",
@@ -1008,14 +1210,17 @@ class TestCreateTestRecords:
                 ],
                 dry_run=False,
             )
-        mock_client.get.assert_not_awaited()
-        mock_client.post.assert_not_awaited()
+        endpoint.assert_not_called()
 
     async def test_bare_and_qualified_same_id_collide(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
         # "WI-1" bare qualifies to "proj1/WI-1" -- same identity as explicit.
-        with pytest.raises(ValueError, match=r"Duplicate test_case_id\(s\)"):
+        endpoint = AsyncMock(return_value=_post_ok({"data": []}))
+        with (
+            patch(_POST_ENDPOINT, new=endpoint),
+            pytest.raises(ValueError, match=r"Duplicate test_case_id\(s\)"),
+        ):
             await create_test_records(
                 mock_ctx,
                 project_id="proj1",
@@ -1026,13 +1231,13 @@ class TestCreateTestRecords:
                 ],
                 dry_run=False,
             )
-        mock_client.post.assert_not_awaited()
+        endpoint.assert_not_called()
 
     async def test_minimal_create_posts_and_returns_full_ids(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
         # 201 body per live findings: id only, no attributes echoed.
-        mock_client.post.return_value = {
+        body = {
             "data": [
                 {
                     "type": "testrecords",
@@ -1040,14 +1245,16 @@ class TestCreateTestRecords:
                 }
             ]
         }
+        endpoint = AsyncMock(return_value=_post_ok(body))
 
-        result = await create_test_records(
-            mock_ctx,
-            project_id="MCP_Test_Project",
-            test_run_id="run1",
-            items=[TestRecordCreateSpec(test_case_id="MCPT-568")],
-            dry_run=False,
-        )
+        with patch(_POST_ENDPOINT, new=endpoint):
+            result = await create_test_records(
+                mock_ctx,
+                project_id="MCP_Test_Project",
+                test_run_id="run1",
+                items=[TestRecordCreateSpec(test_case_id="MCPT-568")],
+                dry_run=False,
+            )
 
         assert result.created is True
         assert result.dry_run is False
@@ -1055,17 +1262,30 @@ class TestCreateTestRecords:
             "MCP_Test_Project/run1/MCP_Test_Project/MCPT-568/0"
         ]
         assert result.payload_preview is None
-        path = mock_client.post.await_args.args[0]
-        assert path == "/projects/MCP_Test_Project/testruns/run1/testrecords"
+        assert endpoint.call_args.args == ("MCP_Test_Project", "run1")
+        expected = _build_create_test_records_payload(
+            project_id="MCP_Test_Project",
+            specs=[TestRecordCreateSpec(test_case_id="MCPT-568")],
+        )
+        assert endpoint.call_args.kwargs["body"].to_dict() == (
+            _TestrecordsListPostRequestModel.from_dict(expected).to_dict()
+        )
 
     async def test_result_guard_blocks_before_post(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        mock_client.get.return_value = project_enum_response(
-            "test-result", ["passed", "failed", "blocked"]
+        enum_endpoint = AsyncMock(
+            return_value=_enum_ok(
+                project_enum_response("test-result", ["passed", "failed", "blocked"])
+            )
         )
 
-        with pytest.raises(ValueError, match="ghost"):
+        post_endpoint = AsyncMock(return_value=_post_ok({"data": []}))
+        with (
+            patch(_ENUM_ENDPOINT, new=enum_endpoint),
+            patch(_POST_ENDPOINT, new=post_endpoint),
+            pytest.raises(ValueError, match="ghost"),
+        ):
             await create_test_records(
                 mock_ctx,
                 project_id="proj1",
@@ -1074,14 +1294,21 @@ class TestCreateTestRecords:
                 dry_run=False,
             )
 
-        mock_client.post.assert_not_awaited()
+        post_endpoint.assert_not_called()
 
     async def test_defect_guard_blocks_before_post(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        mock_client.get.return_value = workitems_response("proj1", [])
+        workitems_endpoint = AsyncMock(
+            return_value=_workitems_ok(workitems_response("proj1", []))
+        )
 
-        with pytest.raises(ValueError, match="dangling"):
+        post_endpoint = AsyncMock(return_value=_post_ok({"data": []}))
+        with (
+            patch(_WORKITEMS_ENDPOINT, new=workitems_endpoint),
+            patch(_POST_ENDPOINT, new=post_endpoint),
+            pytest.raises(ValueError, match="dangling"),
+        ):
             await create_test_records(
                 mock_ctx,
                 project_id="proj1",
@@ -1092,38 +1319,46 @@ class TestCreateTestRecords:
                 dry_run=False,
             )
 
-        mock_client.post.assert_not_awaited()
+        post_endpoint.assert_not_called()
 
     async def test_dry_run_returns_preview_and_still_runs_guards(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        mock_client.get.return_value = project_enum_response("test-result", ["passed"])
-
-        result = await create_test_records(
-            mock_ctx,
-            project_id="proj1",
-            test_run_id="run1",
-            items=[TestRecordCreateSpec(test_case_id="MCPT-1", result="passed")],
-            dry_run=True,
+        enum_endpoint = AsyncMock(
+            return_value=_enum_ok(project_enum_response("test-result", ["passed"]))
         )
+
+        post_endpoint = AsyncMock(return_value=_post_ok({"data": []}))
+        with (
+            patch(_ENUM_ENDPOINT, new=enum_endpoint),
+            patch(_POST_ENDPOINT, new=post_endpoint),
+        ):
+            result = await create_test_records(
+                mock_ctx,
+                project_id="proj1",
+                test_run_id="run1",
+                items=[TestRecordCreateSpec(test_case_id="MCPT-1", result="passed")],
+                dry_run=True,
+            )
 
         assert result.created is False
         assert result.dry_run is True
         assert result.record_ids == []
         assert result.payload_preview is not None
-        mock_client.get.assert_awaited()
-        mock_client.post.assert_not_awaited()
+        enum_endpoint.assert_awaited()
+        post_endpoint.assert_not_called()
 
     async def test_run_not_found_raises_value_error(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        mock_client.post.side_effect = PolarionNotFoundError(
-            "Not found", status_code=404
-        )
+        endpoint = AsyncMock(return_value=_error(HTTPStatus.NOT_FOUND, "Not found"))
 
         # 404 ambiguous: run or project may be missing -- message names both.
-        with pytest.raises(
-            ValueError, match=r"Test run 'missing' or project 'proj1' not found"
+        with (
+            patch(_POST_ENDPOINT, new=endpoint),
+            pytest.raises(
+                ValueError, match=r"Test run 'missing' or project 'proj1' not found"
+            ),
         ):
             await create_test_records(
                 mock_ctx,
@@ -1136,9 +1371,9 @@ class TestCreateTestRecords:
     async def test_auth_error_raises_permission_error(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        mock_client.post.side_effect = PolarionAuthError("auth", status_code=401)
+        endpoint = AsyncMock(return_value=_error(HTTPStatus.UNAUTHORIZED, "auth"))
 
-        with pytest.raises(PermissionError):
+        with patch(_POST_ENDPOINT, new=endpoint), pytest.raises(PermissionError):
             await create_test_records(
                 mock_ctx,
                 project_id="proj1",
@@ -1151,12 +1386,17 @@ class TestCreateTestRecords:
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
         # Server validates testCase itself; 400 detail must flow through.
-        mock_client.post.side_effect = PolarionError(
-            "Test Case is missing, or the one specified is invalid.",
-            status_code=400,
+        endpoint = AsyncMock(
+            return_value=_error(
+                HTTPStatus.BAD_REQUEST,
+                "Test Case is missing, or the one specified is invalid.",
+            )
         )
 
-        with pytest.raises(RuntimeError, match="Test Case is missing"):
+        with (
+            patch(_POST_ENDPOINT, new=endpoint),
+            pytest.raises(RuntimeError, match="Test Case is missing"),
+        ):
             await create_test_records(
                 mock_ctx,
                 project_id="proj1",
@@ -1168,9 +1408,12 @@ class TestCreateTestRecords:
     async def test_id_count_mismatch_raises(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        mock_client.post.return_value = {"data": []}
+        endpoint = AsyncMock(return_value=_post_ok({"data": []}))
 
-        with pytest.raises(RuntimeError, match="list_test_records"):
+        with (
+            patch(_POST_ENDPOINT, new=endpoint),
+            pytest.raises(RuntimeError, match="list_test_records"),
+        ):
             await create_test_records(
                 mock_ctx,
                 project_id="proj1",

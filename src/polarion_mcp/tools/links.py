@@ -9,6 +9,19 @@ import logging
 from typing import Literal, cast
 
 from fastmcp import Context
+from polarion_rest_api_client.open_api_client.api.linked_work_items import (
+    delete_linked_work_items,
+    get_linked_work_items,
+    patch_linked_work_item,
+    post_linked_work_items,
+)
+from polarion_rest_api_client.open_api_client.api.work_items import get_work_items
+from polarion_rest_api_client.open_api_client.models import (
+    LinkedworkitemsListDeleteRequest,
+    LinkedworkitemsListPostRequest,
+    LinkedworkitemsSinglePatchRequest,
+    SparseFields,
+)
 from pydantic import Field
 
 from polarion_mcp.core.client import PolarionClient
@@ -130,9 +143,9 @@ def _build_update_link_payload(
     source_work_item_id: str,
     spec: WorkItemLinkUpdateSpec,
 ) -> tuple[str, str, dict[str, JsonValue]]:
-    """(composite id, path, body) for one link PATCH; ``suspect``/``revision``
-    attached only when set (omit-preserve). Path built here so id and path
-    share one ``tgt_proj``.
+    """(composite id, target project id, body) for one link PATCH;
+    ``suspect``/``revision`` attached only when set (omit-preserve).
+    ``tgt_proj`` shared between id and endpoint path coords.
     """
     tgt_proj = (
         spec.target_project_id
@@ -142,13 +155,6 @@ def _build_update_link_payload(
     link_id = (
         f"{source_project_id}/{source_work_item_id}/{spec.role}/"
         f"{tgt_proj}/{spec.target_work_item_id}"
-    )
-    path = (
-        f"/projects/{encode_path_segment(source_project_id)}"
-        f"/workitems/{encode_path_segment(source_work_item_id)}"
-        f"/linkedworkitems/{encode_path_segment(spec.role)}"
-        f"/{encode_path_segment(tgt_proj)}"
-        f"/{encode_path_segment(spec.target_work_item_id)}"
     )
     attributes: dict[str, JsonValue] = {}
     if spec.revision is not None:
@@ -162,7 +168,7 @@ def _build_update_link_payload(
             "attributes": attributes,
         }
     }
-    return link_id, path, payload
+    return link_id, tgt_proj, payload
 
 
 def _parse_work_item_links(
@@ -236,21 +242,23 @@ async def _get_forward_link_page(
     page_number: int,
 ) -> PaginatedResult[WorkItemLink]:
     """Fetch one page of forward (outgoing) links."""
-    path = (
-        f"/projects/{encode_path_segment(project_id)}"
-        f"/workitems/{encode_path_segment(work_item_id)}/linkedworkitems"
+    fields = SparseFields.from_dict(
+        {
+            "fields[linkedworkitems]": "@all",
+            "fields[workitems]": WORK_ITEM_LIST_FIELDS,
+        }
     )
     try:
-        response = await client.get(
-            path,
-            params={
-                "fields[linkedworkitems]": "@all",
-                "fields[workitems]": WORK_ITEM_LIST_FIELDS,
-                "include": "workItem",
-                "page[size]": page_size,
-                "page[number]": page_number,
-            },
+        result = await get_linked_work_items.asyncio_detailed(
+            encode_path_segment(project_id),
+            encode_path_segment(work_item_id),
+            client=client.api,
+            fields=fields,
+            include="workItem",
+            pagesize=page_size,
+            pagenumber=page_number,
         )
+        response = client.unwrap(result).to_dict()
     except PolarionNotFoundError as exc:
         raise ValueError(
             f"Work item '{work_item_id}' not found in project "
@@ -282,15 +290,15 @@ async def _get_back_link_page(
     """Fetch one page of back (incoming) links via Lucene query."""
     validate_work_item_id_for_lucene(work_item_id)
     try:
-        response = await client.get(
-            f"/projects/{encode_path_segment(project_id)}/workitems",
-            params={
-                "query": f"linkedWorkItems:{work_item_id}",
-                "fields[workitems]": WORK_ITEM_LIST_FIELDS,
-                "page[size]": page_size,
-                "page[number]": page_number,
-            },
+        result = await get_work_items.asyncio_detailed(
+            encode_path_segment(project_id),
+            client=client.api,
+            fields=SparseFields.from_dict({"fields[workitems]": WORK_ITEM_LIST_FIELDS}),
+            query=f"linkedWorkItems:{work_item_id}",
+            pagesize=page_size,
+            pagenumber=page_number,
         )
+        response = client.unwrap(result).to_dict()
     except PolarionNotFoundError as exc:
         raise ValueError(
             f"Work item '{work_item_id}' not found in project "
@@ -407,12 +415,16 @@ async def create_work_item_links(
             payload_preview=payload,
         )
 
-    path = (
-        f"/projects/{encode_path_segment(project_id)}"
-        f"/workitems/{encode_path_segment(work_item_id)}/linkedworkitems"
-    )
     try:
-        response = await client.post(path, json=cast(dict[str, object], payload))
+        result = await post_linked_work_items.asyncio_detailed(
+            encode_path_segment(project_id),
+            encode_path_segment(work_item_id),
+            client=client.api,
+            body=LinkedworkitemsListPostRequest.from_dict(
+                cast(dict[str, object], payload)
+            ),
+        )
+        response = client.unwrap(result).to_dict()
     except PolarionAuthError as exc:
         raise PermissionError(
             "Cannot create work item links -- check your POLARION_PAT permissions."
@@ -496,12 +508,16 @@ async def delete_work_item_links(
             payload_preview=payload,
         )
 
-    path = (
-        f"/projects/{encode_path_segment(project_id)}"
-        f"/workitems/{encode_path_segment(work_item_id)}/linkedworkitems"
-    )
     try:
-        await client.delete(path, json=cast(dict[str, object], payload))
+        result = await delete_linked_work_items.asyncio_detailed(
+            encode_path_segment(project_id),
+            encode_path_segment(work_item_id),
+            client=client.api,
+            body=LinkedworkitemsListDeleteRequest.from_dict(
+                cast(dict[str, object], payload)
+            ),
+        )
+        client.check(result)
     except PolarionAuthError as exc:
         raise PermissionError(
             "Cannot delete work item links -- check your POLARION_PAT permissions."
@@ -586,7 +602,7 @@ async def update_work_item_link(  # noqa: PLR0913
         suspect=suspect,
         revision=revision,
     )
-    link_id, path, payload = _build_update_link_payload(
+    link_id, tgt_proj, payload = _build_update_link_payload(
         source_project_id=project_id,
         source_work_item_id=work_item_id,
         spec=spec,
@@ -602,7 +618,18 @@ async def update_work_item_link(  # noqa: PLR0913
 
     client = get_client(ctx)
     try:
-        await client.patch(path, json=cast(dict[str, object], payload))
+        result = await patch_linked_work_item.asyncio_detailed(
+            encode_path_segment(project_id),
+            encode_path_segment(work_item_id),
+            encode_path_segment(spec.role),
+            encode_path_segment(tgt_proj),
+            encode_path_segment(spec.target_work_item_id),
+            client=client.api,
+            body=LinkedworkitemsSinglePatchRequest.from_dict(
+                cast(dict[str, object], payload)
+            ),
+        )
+        client.check(result)
     except PolarionAuthError as exc:
         raise PermissionError(
             "Cannot update work item link -- check your POLARION_PAT permissions."

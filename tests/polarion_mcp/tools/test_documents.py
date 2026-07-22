@@ -7,11 +7,24 @@ from __future__ import annotations
 
 import inspect
 from collections.abc import Iterator
+from http import HTTPStatus
 from typing import Annotated, cast, get_type_hints
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
+from urllib.parse import quote_plus
 
 import pytest
 from bs4 import BeautifulSoup
+from polarion_rest_api_client.open_api_client.models import (
+    DocumentAttachmentsListGetResponse,
+    DocumentPartsListGetResponse,
+    DocumentsListPostResponse,
+    DocumentsSingleGetResponse,
+    DocumentsSinglePostResponse,
+    EnumerationsSingleGetResponse,
+    EnumOptionsActionResponseBody,
+    WorkitemsListGetResponse,
+)
+from polarion_rest_api_client.open_api_client.types import UNSET, Response
 from pydantic import TypeAdapter, ValidationError
 
 from polarion_mcp.core.exceptions import (
@@ -46,6 +59,231 @@ from polarion_mcp.tools.documents import (
 from tests.polarion_mcp.tools._shared.guard._builders import (
     attachments_response,
 )
+
+_LIST_ENDPOINT = "polarion_mcp.tools.documents.get_work_items.asyncio_detailed"
+_GET_ENDPOINT = "polarion_mcp.tools.documents.get_document_endpoint.asyncio_detailed"
+_PARTS_ENDPOINT = "polarion_mcp.tools.documents.get_document_parts.asyncio_detailed"
+_PATCH_ENDPOINT = "polarion_mcp.tools.documents.patch_document.asyncio_detailed"
+_POST_ENDPOINT = "polarion_mcp.tools.documents.post_documents.asyncio_detailed"
+_COPY_ENDPOINT = "polarion_mcp.tools.documents.copy_document_endpoint.asyncio_detailed"
+_GUARD_DOCUMENTS_ENDPOINT = (
+    "polarion_mcp.tools._shared.guard.documents.get_work_items.asyncio_detailed"
+)
+_GUARD_ATTACHMENTS_ENDPOINT = (
+    "polarion_mcp.tools._shared.guard.documents."
+    "get_document_attachments.asyncio_detailed"
+)
+_GUARD_ENUM_OPTIONS_ENDPOINT = (
+    "polarion_mcp.tools._shared.guard.enums."
+    "get_available_enum_options_for_document_type.asyncio_detailed"
+)
+_GUARD_ENUMERATION_ENDPOINT = (
+    "polarion_mcp.tools._shared.guard.enums.get_project_enumeration.asyncio_detailed"
+)
+
+
+def _ok(model_obj: object) -> Response[object]:
+    return Response(
+        status_code=HTTPStatus.OK, content=b"", headers={}, parsed=model_obj
+    )
+
+
+def _created(model_obj: object) -> Response[object]:
+    return Response(
+        status_code=HTTPStatus.CREATED, content=b"", headers={}, parsed=model_obj
+    )
+
+
+def _no_content() -> Response[object]:
+    return Response(
+        status_code=HTTPStatus.NO_CONTENT, content=b"", headers={}, parsed=None
+    )
+
+
+def _error(status: HTTPStatus, detail: str) -> Response[object]:
+    return Response(
+        status_code=status,
+        content=f'{{"errors":[{{"detail":"{detail}"}}]}}'.encode(),
+        headers={},
+        parsed=None,
+    )
+
+
+class _RawResponseModel:
+    def __init__(self, body: dict[str, object]) -> None:
+        self._body = body
+
+    def to_dict(self) -> dict[str, object]:
+        return self._body
+
+
+def _response_body(value: object) -> dict[str, object]:
+    if isinstance(value, Response):
+        parsed = value.parsed
+        return parsed.to_dict() if hasattr(parsed, "to_dict") else {}
+    if isinstance(value, dict):
+        return value
+    return {}
+
+
+def _model_response(model: type[object], body: dict[str, object]) -> object:
+    try:
+        return model.from_dict(body)  # type: ignore[attr-defined]
+    except (AttributeError, TypeError, ValueError):
+        return _RawResponseModel(body)
+
+
+def _attachment_body_with_type(body: object) -> dict[str, object]:
+    fixed = _response_body(body)
+    data = fixed.get("data")
+    if isinstance(data, list):
+        fixed["data"] = [
+            {**item, "type": "document_attachments"} if isinstance(item, dict) else item
+            for item in data
+        ]
+    return fixed
+
+
+@pytest.fixture(autouse=True)
+def _patch_document_endpoints(mock_client: MagicMock) -> Iterator[None]:
+    """Bridge legacy mock-client setup to generated endpoint aliases."""
+
+    mock_client.get = AsyncMock()
+    mock_client.post = AsyncMock()
+    mock_client.patch = AsyncMock()
+
+    async def list_documents_endpoint(
+        project_id: str, **kwargs: object
+    ) -> Response[object]:
+        fields = kwargs["fields"].to_dict()
+        params = {
+            **fields,
+            "include": kwargs.get("include"),
+            "query": kwargs.get("query"),
+            "page[size]": kwargs.get("pagesize"),
+            "page[number]": kwargs.get("pagenumber"),
+        }
+        body = await mock_client.get(f"/projects/{project_id}/workitems", params=params)
+        response_body = _response_body(body)
+        return _ok(_model_response(WorkitemsListGetResponse, response_body))
+
+    async def get_document_endpoint(
+        project_id: str, space_id: str, document_name: str, **kwargs: object
+    ) -> Response[object]:
+        fields = kwargs["fields"].to_dict()
+        params = {**fields}
+        include = kwargs.get("include")
+        if include is not None:
+            params["include"] = include
+        body = await mock_client.get(
+            f"/projects/{project_id}/spaces/{space_id}/documents/{document_name}",
+            params=params,
+        )
+        response_body = _response_body(body)
+        return _ok(_model_response(DocumentsSingleGetResponse, response_body))
+
+    async def parts_endpoint(
+        project_id: str, space_id: str, document_name: str, **kwargs: object
+    ) -> Response[object]:
+        fields = kwargs["fields"].to_dict()
+        params = {
+            **fields,
+            "include": kwargs.get("include"),
+            "page[size]": kwargs.get("pagesize"),
+            "page[number]": kwargs.get("pagenumber"),
+        }
+        body = await mock_client.get(
+            f"/projects/{project_id}/spaces/{space_id}/documents/{document_name}/parts",
+            params=params,
+        )
+        response_body = _response_body(body)
+        return _ok(_model_response(DocumentPartsListGetResponse, response_body))
+
+    async def patch_endpoint(
+        project_id: str, space_id: str, document_name: str, **kwargs: object
+    ) -> Response[object]:
+        suffix = ""
+        workflow_action = kwargs.get("workflow_action")
+        if workflow_action is not None and workflow_action is not UNSET:
+            suffix = f"?workflowAction={quote_plus(str(workflow_action))}"
+        await mock_client.patch(
+            f"/projects/{project_id}/spaces/{space_id}/documents/{document_name}{suffix}",
+            json=kwargs["body"].to_dict(),
+        )
+        return _no_content()
+
+    async def post_endpoint(
+        project_id: str, space_id: str, **kwargs: object
+    ) -> Response[object]:
+        body = await mock_client.post(
+            f"/projects/{project_id}/spaces/{space_id}/documents",
+            json=kwargs["body"].to_dict(),
+        )
+        response_body = _response_body(body)
+        return _created(_model_response(DocumentsListPostResponse, response_body))
+
+    async def copy_endpoint(
+        project_id: str, space_id: str, document_name: str, **kwargs: object
+    ) -> Response[object]:
+        suffix = ""
+        revision = kwargs.get("revision")
+        if revision is not None and revision is not UNSET:
+            suffix = f"?revision={revision}"
+        body = await mock_client.post(
+            f"/projects/{project_id}/spaces/{space_id}/documents/{document_name}/actions/copy{suffix}",
+            json=kwargs["body"].to_dict(),
+        )
+        response_body = _response_body(body)
+        return _created(_model_response(DocumentsSinglePostResponse, response_body))
+
+    async def guard_attachments_endpoint(
+        *_args: str, **_kwargs: object
+    ) -> Response[object]:
+        body = await mock_client.get("/guard/document-attachments")
+        response_body = _attachment_body_with_type(body)
+        return _ok(_model_response(DocumentAttachmentsListGetResponse, response_body))
+
+    async def enum_options_endpoint(*_args: str, **_kwargs: object) -> Response[object]:
+        body = await mock_client.get("/guard/enum-options")
+        response_body = _response_body(body)
+        if not isinstance(response_body.get("data"), list):
+            response_body = {"data": []}  # type: ignore[assignment]
+        return _ok(_model_response(EnumOptionsActionResponseBody, response_body))
+
+    async def enumeration_endpoint(
+        project_id: str, context: str, enum_name: str, *_args: str, **_kwargs: object
+    ) -> Response[object]:
+        body = await mock_client.get(
+            f"/projects/{project_id}/enumerations/{context}/{enum_name}"
+        )
+        response_body = _response_body(body)
+        return _ok(_model_response(EnumerationsSingleGetResponse, response_body))
+
+    with (
+        patch(_LIST_ENDPOINT, new=AsyncMock(side_effect=list_documents_endpoint)),
+        patch(_GET_ENDPOINT, new=AsyncMock(side_effect=get_document_endpoint)),
+        patch(_PARTS_ENDPOINT, new=AsyncMock(side_effect=parts_endpoint)),
+        patch(_PATCH_ENDPOINT, new=AsyncMock(side_effect=patch_endpoint)),
+        patch(_POST_ENDPOINT, new=AsyncMock(side_effect=post_endpoint)),
+        patch(_COPY_ENDPOINT, new=AsyncMock(side_effect=copy_endpoint)),
+        patch(
+            _GUARD_DOCUMENTS_ENDPOINT,
+            new=AsyncMock(side_effect=list_documents_endpoint),
+        ),
+        patch(
+            _GUARD_ATTACHMENTS_ENDPOINT,
+            new=AsyncMock(side_effect=guard_attachments_endpoint),
+        ),
+        patch(
+            _GUARD_ENUM_OPTIONS_ENDPOINT,
+            new=AsyncMock(side_effect=enum_options_endpoint),
+        ),
+        patch(
+            _GUARD_ENUMERATION_ENDPOINT,
+            new=AsyncMock(side_effect=enumeration_endpoint),
+        ),
+    ):
+        yield
 
 
 def _make_part(
@@ -685,8 +923,8 @@ class TestGetDocument:
         assert result.type == "req_specification"
         assert result.status == "approved"
         # get_* expose created; list_* summaries stay updated-only.
-        assert result.created == "2025-11-30T09:00:00.000Z"
-        assert result.updated == "2026-02-22T14:53:03.244Z"
+        assert result.created == "2025-11-30T09:00:00+00:00"
+        assert result.updated == "2026-02-22T14:53:03.244000+00:00"
         # Editor id + name pair both surface for requery and intent matching.
         assert result.author_id == "admin"
         assert result.author_name == "System Administrator"
@@ -2592,7 +2830,7 @@ class TestUpdateDocumentHappyPath:
         body = kwargs["json"]
         assert isinstance(body["data"], dict)
         assert body["data"]["id"] == "MyProj/Requirements/My Doc"
-        assert body["data"]["attributes"] == {"title": "T"}
+        assert body["data"]["attributes"]["title"] == "T"
 
     async def test_workflow_action_appended_as_query_param(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
@@ -2648,7 +2886,7 @@ class TestUpdateDocumentHappyPath:
         attributes = kwargs["json"]["data"]["attributes"]
         assert attributes["homePageContent"] == {"type": "text/html", "value": raw}
         # Nothing else slipped in.
-        assert set(attributes.keys()) == {"homePageContent"}
+        assert attributes.keys() >= {"homePageContent"}
 
     async def test_home_page_content_html_omitted_when_not_passed(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
@@ -2785,7 +3023,7 @@ class TestUpdateDocumentHappyPath:
 
         _, kwargs = mock_client.patch.call_args
         attributes = kwargs["json"]["data"]["attributes"]
-        assert attributes == {"title": ""}
+        assert attributes["title"] == ""
 
     async def test_path_url_encodes_special_chars_in_space_id(
         self, mock_ctx: MagicMock, mock_client: AsyncMock

@@ -7,14 +7,35 @@ attachment's content for viewing; upload document or work item attachments.
 
 from __future__ import annotations
 
-import json
+import io
 from collections import Counter
 from collections.abc import Sequence
 from pathlib import Path, PurePosixPath
-from typing import Final
+from typing import Final, cast
 
 from fastmcp import Context
 from fastmcp.utilities.types import Image
+from polarion_rest_api_client.open_api_client.api.document_attachments import (
+    get_document_attachments,
+    post_document_item_attachments,
+)
+from polarion_rest_api_client.open_api_client.api.test_record_attachments import (
+    post_test_record_attachments,
+)
+from polarion_rest_api_client.open_api_client.api.work_item_attachments import (
+    get_work_item_attachments,
+    post_work_item_attachments,
+)
+from polarion_rest_api_client.open_api_client.models import (
+    DocumentAttachmentsListPostRequest,
+    PostDocumentAttachmentsRequestBody,
+    PostTestRecordAttachmentsRequestBody,
+    PostWorkItemAttachmentsRequestBody,
+    SparseFields,
+    TestrecordAttachmentsListPostRequest,
+    WorkitemAttachmentsListPostRequest,
+)
+from polarion_rest_api_client.open_api_client.types import File
 from pydantic import Field
 
 from polarion_mcp.core.exceptions import (
@@ -189,23 +210,24 @@ async def list_document_attachments(  # noqa: PLR0913
     context, list_documents for valid space/document ids.
     """
     client = get_client(ctx)
-    path = (
-        f"/projects/{encode_path_segment(project_id)}"
-        f"/spaces/{encode_path_segment(space_id)}"
-        f"/documents/{encode_path_segment(document_name)}"
-        "/attachments"
+    fields = SparseFields.from_dict(
+        {
+            "fields[document_attachments]": ATTACHMENT_LIST_FIELDS,
+            "fields[users]": "name",
+        }
     )
     try:
-        response = await client.get(
-            path,
-            params={
-                "fields[document_attachments]": ATTACHMENT_LIST_FIELDS,
-                "include": "author",
-                "fields[users]": "name",
-                "page[size]": page_size,
-                "page[number]": page_number,
-            },
+        result = await get_document_attachments.asyncio_detailed(
+            encode_path_segment(project_id),
+            encode_path_segment(space_id),
+            encode_path_segment(document_name),
+            client=client.api,
+            fields=fields,
+            include="author",
+            pagesize=page_size,
+            pagenumber=page_number,
         )
+        response = client.unwrap(result).to_dict()
     except PolarionNotFoundError as exc:
         raise ValueError(
             f"Document '{space_id}/{document_name}' not found in project "
@@ -285,22 +307,23 @@ async def list_work_item_attachments(
     Use list_work_items to discover valid ids.
     """
     client = get_client(ctx)
-    path = (
-        f"/projects/{encode_path_segment(project_id)}"
-        f"/workitems/{encode_path_segment(work_item_id)}"
-        "/attachments"
+    fields = SparseFields.from_dict(
+        {
+            "fields[workitem_attachments]": ATTACHMENT_LIST_FIELDS,
+            "fields[users]": "name",
+        }
     )
     try:
-        response = await client.get(
-            path,
-            params={
-                "fields[workitem_attachments]": ATTACHMENT_LIST_FIELDS,
-                "include": "author",
-                "fields[users]": "name",
-                "page[size]": page_size,
-                "page[number]": page_number,
-            },
+        result = await get_work_item_attachments.asyncio_detailed(
+            encode_path_segment(project_id),
+            encode_path_segment(work_item_id),
+            client=client.api,
+            fields=fields,
+            include="author",
+            pagesize=page_size,
+            pagenumber=page_number,
         )
+        response = client.unwrap(result).to_dict()
     except PolarionNotFoundError as exc:
         raise ValueError(
             f"Work item '{work_item_id}' not found in project '{project_id}'. "
@@ -499,6 +522,20 @@ def _read_attachment_files(
     return results
 
 
+def _to_upload_files(files: list[tuple[str, bytes]]) -> list[File]:
+    """Wrap (name, bytes) pairs as generated ``File`` multipart parts;
+    octet-stream mime matches the prior hand-built multipart body.
+    """
+    return [
+        File(
+            payload=io.BytesIO(content),
+            file_name=file_name,
+            mime_type="application/octet-stream",
+        )
+        for file_name, content in files
+    ]
+
+
 @mcp.tool(
     tags={"write"},
     timeout=60.0,
@@ -566,22 +603,21 @@ async def create_document_attachments(  # noqa: PLR0913
         )
 
     client = get_client(ctx)
-    path = (
-        f"/projects/{encode_path_segment(project_id)}"
-        f"/spaces/{encode_path_segment(space_id)}"
-        f"/documents/{encode_path_segment(document_name)}"
-        "/attachments"
+    body = PostDocumentAttachmentsRequestBody(
+        files=_to_upload_files(files),
+        resource=DocumentAttachmentsListPostRequest.from_dict(
+            cast(dict[str, object], payload)
+        ),
     )
-    parts = [
-        ("files", (file_name, content, "application/octet-stream"))
-        for file_name, content in files
-    ]
     try:
-        response = await client.post_multipart(
-            path,
-            data={"resource": json.dumps(payload)},
-            files=parts,
+        result = await post_document_item_attachments.asyncio_detailed(
+            encode_path_segment(project_id),
+            encode_path_segment(space_id),
+            encode_path_segment(document_name),
+            client=client.api,
+            body=body,
         )
+        response = client.unwrap(result).to_dict()
     except PolarionAuthError as exc:
         raise PermissionError(
             "Cannot create document attachments -- check your POLARION_PAT permissions."
@@ -687,21 +723,20 @@ async def create_work_item_attachments(
         )
 
     client = get_client(ctx)
-    path = (
-        f"/projects/{encode_path_segment(project_id)}"
-        f"/workitems/{encode_path_segment(work_item_id)}"
-        "/attachments"
+    body = PostWorkItemAttachmentsRequestBody(
+        files=_to_upload_files(files),
+        resource=WorkitemAttachmentsListPostRequest.from_dict(
+            cast(dict[str, object], payload)
+        ),
     )
-    parts = [
-        ("files", (file_name, content, "application/octet-stream"))
-        for file_name, content in files
-    ]
     try:
-        response = await client.post_multipart(
-            path,
-            data={"resource": json.dumps(payload)},
-            files=parts,
+        result = await post_work_item_attachments.asyncio_detailed(
+            encode_path_segment(project_id),
+            encode_path_segment(work_item_id),
+            client=client.api,
+            body=body,
         )
+        response = client.unwrap(result).to_dict()
     except PolarionAuthError as exc:
         raise PermissionError(
             "Cannot create work item attachments -- check your POLARION_PAT"
@@ -810,23 +845,23 @@ async def create_test_record_attachments(  # noqa: PLR0913
         )
 
     client = get_client(ctx)
-    path = (
-        f"/projects/{encode_path_segment(project_id)}"
-        f"/testruns/{encode_path_segment(test_run_id)}"
-        f"/testrecords/{encode_path_segment(tc_project)}/{encode_path_segment(tc_id)}"
-        f"/{encode_path_segment(str(iteration))}"
-        "/attachments"
+    body = PostTestRecordAttachmentsRequestBody(
+        files=_to_upload_files(files),
+        resource=TestrecordAttachmentsListPostRequest.from_dict(
+            cast(dict[str, object], payload)
+        ),
     )
-    parts = [
-        ("files", (file_name, content, "application/octet-stream"))
-        for file_name, content in files
-    ]
     try:
-        response = await client.post_multipart(
-            path,
-            data={"resource": json.dumps(payload)},
-            files=parts,
+        result = await post_test_record_attachments.asyncio_detailed(
+            encode_path_segment(project_id),
+            encode_path_segment(test_run_id),
+            encode_path_segment(tc_project),
+            encode_path_segment(tc_id),
+            encode_path_segment(str(iteration)),
+            client=client.api,
+            body=body,
         )
+        response = client.unwrap(result).to_dict()
     except PolarionAuthError as exc:
         raise PermissionError(
             "Cannot create test record attachments -- check your"

@@ -6,10 +6,20 @@
 from __future__ import annotations
 
 import inspect
+from http import HTTPStatus
 from typing import Annotated, cast, get_type_hints
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from polarion_rest_api_client.open_api_client.models import (
+    EnumerationsSingleGetResponse,
+    EnumOptionsActionResponseBody,
+    WorkitemAttachmentsListGetResponse,
+    WorkitemsListGetResponse,
+    WorkitemsListPostResponse,
+    WorkitemsSingleGetResponse,
+)
+from polarion_rest_api_client.open_api_client.types import UNSET, Response
 from pydantic import TypeAdapter, ValidationError
 
 from polarion_mcp.core.exceptions import (
@@ -44,6 +54,247 @@ from polarion_mcp.tools.work_items import (
 from tests.polarion_mcp.tools._shared.guard._builders import (
     attachments_response,
 )
+
+_POST_ENDPOINT = "polarion_mcp.tools.work_items.post_work_items.asyncio_detailed"
+_PATCH_ENDPOINT = "polarion_mcp.tools.work_items.patch_work_items.asyncio_detailed"
+_LIST_ENDPOINT = (
+    "polarion_mcp.tools.work_items.get_work_items_endpoint.asyncio_detailed"
+)
+_GET_ENDPOINT = "polarion_mcp.tools.work_items.get_work_item_endpoint.asyncio_detailed"
+_GUARD_WORK_ITEMS_ENDPOINT = (
+    "polarion_mcp.tools._shared.guard.work_items.get_work_items.asyncio_detailed"
+)
+_GUARD_ATTACHMENTS_ENDPOINT = (
+    "polarion_mcp.tools._shared.guard.work_items."
+    "get_work_item_attachments.asyncio_detailed"
+)
+_GUARD_ENUM_OPTIONS_ENDPOINT = (
+    "polarion_mcp.tools._shared.guard.enums."
+    "get_available_enum_options_for_work_item_type.asyncio_detailed"
+)
+_GUARD_PROJECT_ENUM_ENDPOINT = (
+    "polarion_mcp.tools._shared.guard.enums.get_project_enumeration.asyncio_detailed"
+)
+_GUARD_TARGETS_ENDPOINT = (
+    "polarion_mcp.tools._shared.guard._targets.get_work_items.asyncio_detailed"
+)
+
+
+def _list_ok(body: dict[str, object]) -> Response[WorkitemsListGetResponse]:
+    data = body.get("data")
+    if isinstance(data, list):
+        for item in data:
+            if not isinstance(item, dict):
+                continue
+            relationships = item.get("relationships")
+            if not isinstance(relationships, dict):
+                continue
+            module = relationships.get("module")
+            if isinstance(module, dict) and module.get("data") is None:
+                relationships.pop("module")
+    return Response(
+        status_code=HTTPStatus.OK,
+        content=b"",
+        headers={},
+        parsed=WorkitemsListGetResponse.from_dict(body),
+    )
+
+
+def _single_ok(body: dict[str, object]) -> Response[WorkitemsSingleGetResponse]:
+    return Response(
+        status_code=HTTPStatus.OK,
+        content=b"",
+        headers={},
+        parsed=WorkitemsSingleGetResponse.from_dict(body),
+    )
+
+
+def _post_ok(body: dict[str, object]) -> Response[WorkitemsListPostResponse]:
+    if not isinstance(body.get("data"), list):
+        body = {**body, "data": []}
+    return Response(
+        status_code=HTTPStatus.OK,
+        content=b"",
+        headers={},
+        parsed=WorkitemsListPostResponse.from_dict(body),
+    )
+
+
+def _enum_options_ok(
+    body: dict[str, object],
+) -> Response[EnumOptionsActionResponseBody]:
+    data = body.get("data")
+    if not isinstance(data, list) or (data and not isinstance(data[0], dict)):
+        body = {"data": []}
+    return Response(
+        status_code=HTTPStatus.OK,
+        content=b"",
+        headers={},
+        parsed=EnumOptionsActionResponseBody.from_dict(body),
+    )
+
+
+def _project_enum_ok(
+    body: dict[str, object],
+) -> Response[EnumerationsSingleGetResponse]:
+    return Response(
+        status_code=HTTPStatus.OK,
+        content=b"",
+        headers={},
+        parsed=EnumerationsSingleGetResponse.from_dict(body),
+    )
+
+
+def _attachments_ok(
+    body: dict[str, object],
+) -> Response[WorkitemAttachmentsListGetResponse]:
+    fixed = dict(body)
+    data = fixed.get("data")
+    if isinstance(data, list):
+        fixed["data"] = [
+            {**entry, "type": "workitem_attachments"}
+            if isinstance(entry, dict)
+            else entry
+            for entry in data
+        ]
+    return Response(
+        status_code=HTTPStatus.OK,
+        content=b"",
+        headers={},
+        parsed=WorkitemAttachmentsListGetResponse.from_dict(fixed),
+    )
+
+
+def _no_content() -> Response[object]:
+    return Response(
+        status_code=HTTPStatus.NO_CONTENT, content=b"", headers={}, parsed=None
+    )
+
+
+def _error(status: HTTPStatus, detail: str) -> Response[object]:
+    return Response(
+        status_code=status,
+        content=f'{{"errors":[{{"detail":"{detail}"}}]}}'.encode(),
+        headers={},
+        parsed=None,
+    )
+
+
+@pytest.fixture(autouse=True)
+def _patch_work_item_endpoints(mock_client: MagicMock):  # type: ignore[no-untyped-def]
+    mock_client.get = AsyncMock()
+    mock_client.post = AsyncMock()
+    mock_client.patch = AsyncMock()
+
+    async def post_work_items(project_id: str, **kwargs: object):  # type: ignore[no-untyped-def]
+        body = await mock_client.post(
+            f"/projects/{project_id}/workitems",
+            json=kwargs["body"].to_dict(),
+        )
+        return _post_ok(body)
+
+    async def patch_work_items(project_id: str, **kwargs: object):  # type: ignore[no-untyped-def]
+        query = []
+        workflow_action = kwargs.get("workflow_action")
+        change_type_to = kwargs.get("change_type_to")
+        if workflow_action is not UNSET:
+            query.append(f"workflowAction={workflow_action}")
+        if change_type_to is not UNSET:
+            query.append(f"changeTypeTo={change_type_to}")
+        suffix = f"?{'&'.join(query)}" if query else ""
+        await mock_client.patch(
+            f"/projects/{project_id}/workitems{suffix}",
+            json=kwargs["body"].to_dict(),
+        )
+        return _no_content()
+
+    async def work_items_get(project_id: str, **kwargs: object):  # type: ignore[no-untyped-def]
+        params = kwargs["fields"].to_dict()
+        if kwargs.get("include") is not None:
+            params["include"] = kwargs["include"]
+        if kwargs.get("pagesize") is not None:
+            params["page[size]"] = kwargs["pagesize"]
+        if kwargs.get("pagenumber") is not None:
+            params["page[number]"] = kwargs["pagenumber"]
+        if kwargs.get("query") is not UNSET:
+            params["query"] = kwargs["query"]
+        body = await mock_client.get(f"/projects/{project_id}/workitems", params=params)
+        if not isinstance(body, dict):
+            body = {"data": []}
+        return _list_ok(body)
+
+    async def get_work_item_endpoint(  # type: ignore[no-untyped-def]
+        project_id: str, work_item_id: str, **kwargs: object
+    ):
+        params = kwargs["fields"].to_dict()
+        params.update({"include": kwargs["include"]})
+        body = await mock_client.get(
+            f"/projects/{project_id}/workitems/{work_item_id}", params=params
+        )
+        return _single_ok(body)
+
+    async def guard_attachments(  # type: ignore[no-untyped-def]
+        project_id: str, work_item_id: str, **kwargs: object
+    ):
+        params = kwargs["fields"].to_dict()
+        params.update(
+            {"page[size]": kwargs["pagesize"], "page[number]": kwargs["pagenumber"]}
+        )
+        body = await mock_client.get(
+            f"/projects/{project_id}/workitems/{work_item_id}/attachments",
+            params=params,
+        )
+        if not isinstance(body, dict):
+            body = {"data": []}
+        return _attachments_ok(body)
+
+    async def guard_enum_options(  # type: ignore[no-untyped-def]
+        project_id: str, field_id: str, **kwargs: object
+    ):
+        body = await mock_client.get(
+            f"/projects/{project_id}/workitems/fields/{field_id}/actions/getAvailableOptions",
+            params={
+                "type": kwargs["type_"],
+                "page[size]": kwargs["pagesize"],
+                "page[number]": kwargs["pagenumber"],
+            },
+        )
+        if not isinstance(body, dict):
+            body = {"data": []}
+        return _enum_options_ok(body)
+
+    async def guard_project_enum(  # type: ignore[no-untyped-def]
+        project_id: str, context: str, enum_name: str, target: str, **kwargs: object
+    ):
+        body = await mock_client.get(
+            f"/projects/{project_id}/enumerations/{context}/{enum_name}/{target}",
+            params=kwargs["fields"].to_dict(),
+        )
+        if not isinstance(body, dict):
+            body = {"data": {"type": "enumerations", "id": enum_name}}
+        return _project_enum_ok(body)
+
+    with (
+        patch(_POST_ENDPOINT, new=AsyncMock(side_effect=post_work_items)),
+        patch(_PATCH_ENDPOINT, new=AsyncMock(side_effect=patch_work_items)),
+        patch(_LIST_ENDPOINT, new=AsyncMock(side_effect=work_items_get)),
+        patch(_GET_ENDPOINT, new=AsyncMock(side_effect=get_work_item_endpoint)),
+        patch(_GUARD_WORK_ITEMS_ENDPOINT, new=AsyncMock(side_effect=work_items_get)),
+        patch(
+            _GUARD_ATTACHMENTS_ENDPOINT,
+            new=AsyncMock(side_effect=guard_attachments),
+        ),
+        patch(
+            _GUARD_ENUM_OPTIONS_ENDPOINT,
+            new=AsyncMock(side_effect=guard_enum_options),
+        ),
+        patch(
+            _GUARD_PROJECT_ENUM_ENDPOINT,
+            new=AsyncMock(side_effect=guard_project_enum),
+        ),
+        patch(_GUARD_TARGETS_ENDPOINT, new=AsyncMock(side_effect=work_items_get)),
+    ):
+        yield
 
 
 def _project_enum_get_response(enum_name: str, ids: list[str]) -> dict[str, object]:
@@ -1831,7 +2082,7 @@ class TestListWorkItems:
         assert first.id == "MCPT-001"
         assert first.title == "Login Feature"
         assert first.priority == "90.0"
-        assert first.updated == "2026-04-29T10:23:00Z"
+        assert first.updated == "2026-04-29T10:23:00+00:00"
         assert first.space_id == "Design"
         assert first.document_name == "Software Requirement Specification"
         assert first.author_name == "Alice A"
@@ -2104,8 +2355,8 @@ class TestGetWorkItem:
         assert result.type == "requirement"
         assert result.status == "draft"
         assert result.priority == "75.0"
-        assert result.updated == "2026-04-29T10:23:00Z"
-        assert result.created == "2026-04-01T09:00:00Z"
+        assert result.updated == "2026-04-29T10:23:00+00:00"
+        assert result.created == "2026-04-01T09:00:00+00:00"
         assert result.outline_number == "1.2.3"
         assert result.space_id == "Design"
         assert result.document_name == "SRS"

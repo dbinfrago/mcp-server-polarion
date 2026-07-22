@@ -10,6 +10,23 @@ from collections.abc import Sequence
 from typing import cast
 
 from fastmcp import Context
+from polarion_rest_api_client.open_api_client.api.document_comments import (
+    get_document_comments,
+    patch_document_comment,
+    post_document_comments,
+)
+from polarion_rest_api_client.open_api_client.api.work_item_comments import (
+    get_comments,
+    patch_comment,
+    post_comments,
+)
+from polarion_rest_api_client.open_api_client.models import (
+    DocumentCommentsListPostRequest,
+    DocumentCommentsSinglePatchRequest,
+    SparseFields,
+    WorkitemCommentsListPostRequest,
+    WorkitemCommentsSinglePatchRequest,
+)
 from pydantic import Field
 
 from polarion_mcp.core.exceptions import (
@@ -199,24 +216,25 @@ async def list_document_comments(  # noqa: PLR0913
     rendering.
     """
     client = get_client(ctx)
-    path = (
-        f"/projects/{encode_path_segment(project_id)}"
-        f"/spaces/{encode_path_segment(space_id)}"
-        f"/documents/{encode_path_segment(document_name)}"
-        "/comments"
+    fields = SparseFields.from_dict(
+        {
+            "fields[document_comments]": DOCUMENT_COMMENT_LIST_FIELDS,
+            "fields[users]": "name",
+        }
     )
     try:
-        response = await client.get(
-            path,
-            params={
-                "fields[document_comments]": DOCUMENT_COMMENT_LIST_FIELDS,
-                # To-many ``childComments.data`` inlined only when included.
-                "include": "childComments,author",
-                "fields[users]": "name",
-                "page[size]": page_size,
-                "page[number]": page_number,
-            },
+        result = await get_document_comments.asyncio_detailed(
+            encode_path_segment(project_id),
+            encode_path_segment(space_id),
+            encode_path_segment(document_name),
+            client=client.api,
+            fields=fields,
+            # To-many ``childComments.data`` inlined only when included.
+            include="childComments,author",
+            pagesize=page_size,
+            pagenumber=page_number,
         )
+        response = client.unwrap(result).to_dict()
     except PolarionNotFoundError as exc:
         raise ValueError(
             f"Document '{space_id}/{document_name}' not found in project "
@@ -253,23 +271,24 @@ async def list_work_item_comments(
     rendering.
     """
     client = get_client(ctx)
-    path = (
-        f"/projects/{encode_path_segment(project_id)}"
-        f"/workitems/{encode_path_segment(work_item_id)}"
-        "/comments"
+    fields = SparseFields.from_dict(
+        {
+            "fields[workitem_comments]": WORK_ITEM_COMMENT_LIST_FIELDS,
+            "fields[users]": "name",
+        }
     )
     try:
-        response = await client.get(
-            path,
-            params={
-                "fields[workitem_comments]": WORK_ITEM_COMMENT_LIST_FIELDS,
-                # To-many ``childComments.data`` inlined only when included.
-                "include": "childComments,author",
-                "fields[users]": "name",
-                "page[size]": page_size,
-                "page[number]": page_number,
-            },
+        result = await get_comments.asyncio_detailed(
+            encode_path_segment(project_id),
+            encode_path_segment(work_item_id),
+            client=client.api,
+            fields=fields,
+            # To-many ``childComments.data`` inlined only when included.
+            include="childComments,author",
+            pagesize=page_size,
+            pagenumber=page_number,
         )
+        response = client.unwrap(result).to_dict()
     except PolarionNotFoundError as exc:
         raise ValueError(
             f"Work item '{work_item_id}' not found in project '{project_id}'. "
@@ -348,14 +367,17 @@ async def create_document_comments(  # noqa: PLR0913
             payload_preview=payload,
         )
 
-    path = (
-        f"/projects/{encode_path_segment(project_id)}"
-        f"/spaces/{encode_path_segment(space_id)}"
-        f"/documents/{encode_path_segment(document_name)}"
-        "/comments"
-    )
     try:
-        response = await client.post(path, json=cast(dict[str, object], payload))
+        result = await post_document_comments.asyncio_detailed(
+            encode_path_segment(project_id),
+            encode_path_segment(space_id),
+            encode_path_segment(document_name),
+            client=client.api,
+            body=DocumentCommentsListPostRequest.from_dict(
+                cast(dict[str, object], payload)
+            ),
+        )
+        response = client.unwrap(result).to_dict()
     except PolarionAuthError as exc:
         raise PermissionError(
             "Cannot create document comments -- check your POLARION_PAT permissions."
@@ -440,13 +462,16 @@ async def create_work_item_comments(
             payload_preview=payload,
         )
 
-    path = (
-        f"/projects/{encode_path_segment(project_id)}"
-        f"/workitems/{encode_path_segment(work_item_id)}"
-        "/comments"
-    )
     try:
-        response = await client.post(path, json=cast(dict[str, object], payload))
+        result = await post_comments.asyncio_detailed(
+            encode_path_segment(project_id),
+            encode_path_segment(work_item_id),
+            client=client.api,
+            body=WorkitemCommentsListPostRequest.from_dict(
+                cast(dict[str, object], payload)
+            ),
+        )
+        response = client.unwrap(result).to_dict()
     except PolarionAuthError as exc:
         raise PermissionError(
             "Cannot create work item comments -- check your POLARION_PAT permissions."
@@ -528,14 +553,18 @@ async def update_document_comment(  # noqa: PLR0913
         )
 
     client = get_client(ctx)
-    path = (
-        f"/projects/{encode_path_segment(project_id)}"
-        f"/spaces/{encode_path_segment(space_id)}"
-        f"/documents/{encode_path_segment(document_name)}"
-        f"/comments/{encode_path_segment(comment_id)}"
-    )
     try:
-        await client.patch(path, json=cast(dict[str, object], payload))
+        result = await patch_document_comment.asyncio_detailed(
+            encode_path_segment(project_id),
+            encode_path_segment(space_id),
+            encode_path_segment(document_name),
+            encode_path_segment(comment_id),
+            client=client.api,
+            body=DocumentCommentsSinglePatchRequest.from_dict(
+                cast(dict[str, object], payload)
+            ),
+        )
+        client.check(result)
     except PolarionAuthError as exc:
         raise PermissionError(
             "Cannot update document comment -- check your POLARION_PAT permissions."
@@ -608,13 +637,17 @@ async def update_work_item_comment(  # noqa: PLR0913
         )
 
     client = get_client(ctx)
-    path = (
-        f"/projects/{encode_path_segment(project_id)}"
-        f"/workitems/{encode_path_segment(work_item_id)}"
-        f"/comments/{encode_path_segment(comment_id)}"
-    )
     try:
-        await client.patch(path, json=cast(dict[str, object], payload))
+        result = await patch_comment.asyncio_detailed(
+            encode_path_segment(project_id),
+            encode_path_segment(work_item_id),
+            encode_path_segment(comment_id),
+            client=client.api,
+            body=WorkitemCommentsSinglePatchRequest.from_dict(
+                cast(dict[str, object], payload)
+            ),
+        )
+        client.check(result)
     except PolarionAuthError as exc:
         raise PermissionError(
             "Cannot update work item comment -- check your POLARION_PAT permissions."

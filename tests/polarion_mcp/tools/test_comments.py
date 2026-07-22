@@ -6,10 +6,21 @@
 from __future__ import annotations
 
 import inspect
+from collections.abc import Mapping
+from http import HTTPStatus
 from typing import Annotated, get_type_hints
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from polarion_rest_api_client.open_api_client.models import (
+    DocumentAttachmentsListGetResponse,
+    DocumentCommentsListGetResponse,
+    DocumentCommentsListPostResponse,
+    WorkitemAttachmentsListGetResponse,
+    WorkitemCommentsListGetResponse,
+    WorkitemCommentsListPostResponse,
+)
+from polarion_rest_api_client.open_api_client.types import Response
 from pydantic import TypeAdapter, ValidationError
 
 from polarion_mcp.core.exceptions import (
@@ -40,6 +51,228 @@ from tests.polarion_mcp.tools._shared.guard._builders import (
     attachments_response,
 )
 
+_LIST_DOCUMENT_ENDPOINT = (
+    "polarion_mcp.tools.comments.get_document_comments.asyncio_detailed"
+)
+_LIST_WORK_ITEM_ENDPOINT = "polarion_mcp.tools.comments.get_comments.asyncio_detailed"
+_POST_DOCUMENT_ENDPOINT = (
+    "polarion_mcp.tools.comments.post_document_comments.asyncio_detailed"
+)
+_POST_WORK_ITEM_ENDPOINT = "polarion_mcp.tools.comments.post_comments.asyncio_detailed"
+_PATCH_DOCUMENT_ENDPOINT = (
+    "polarion_mcp.tools.comments.patch_document_comment.asyncio_detailed"
+)
+_PATCH_WORK_ITEM_ENDPOINT = "polarion_mcp.tools.comments.patch_comment.asyncio_detailed"
+_DOCUMENT_ATTACHMENTS_ENDPOINT = (
+    "polarion_mcp.tools._shared.guard.documents."
+    "get_document_attachments.asyncio_detailed"
+)
+_WORK_ITEM_ATTACHMENTS_ENDPOINT = (
+    "polarion_mcp.tools._shared.guard.work_items."
+    "get_work_item_attachments.asyncio_detailed"
+)
+
+
+def _doc_list_ok(
+    body: Mapping[str, object],
+) -> Response[DocumentCommentsListGetResponse]:
+    return Response(
+        status_code=HTTPStatus.OK,
+        content=b"",
+        headers={},
+        parsed=DocumentCommentsListGetResponse.from_dict(dict(body)),
+    )
+
+
+def _work_item_list_ok(
+    body: Mapping[str, object],
+) -> Response[WorkitemCommentsListGetResponse]:
+    return Response(
+        status_code=HTTPStatus.OK,
+        content=b"",
+        headers={},
+        parsed=WorkitemCommentsListGetResponse.from_dict(dict(body)),
+    )
+
+
+def _doc_post_ok(
+    body: Mapping[str, object],
+) -> Response[DocumentCommentsListPostResponse]:
+    return Response(
+        status_code=HTTPStatus.OK,
+        content=b"",
+        headers={},
+        parsed=DocumentCommentsListPostResponse.from_dict(dict(body)),
+    )
+
+
+def _work_item_post_ok(
+    body: Mapping[str, object],
+) -> Response[WorkitemCommentsListPostResponse]:
+    return Response(
+        status_code=HTTPStatus.OK,
+        content=b"",
+        headers={},
+        parsed=WorkitemCommentsListPostResponse.from_dict(dict(body)),
+    )
+
+
+def _doc_attachments_ok(
+    body: Mapping[str, object],
+) -> Response[DocumentAttachmentsListGetResponse]:
+    fixed = _attachment_body_with_type(body, "document_attachments")
+    return Response(
+        status_code=HTTPStatus.OK,
+        content=b"",
+        headers={},
+        parsed=DocumentAttachmentsListGetResponse.from_dict(fixed),
+    )
+
+
+def _work_item_attachments_ok(
+    body: Mapping[str, object],
+) -> Response[WorkitemAttachmentsListGetResponse]:
+    fixed = _attachment_body_with_type(body, "workitem_attachments")
+    return Response(
+        status_code=HTTPStatus.OK,
+        content=b"",
+        headers={},
+        parsed=WorkitemAttachmentsListGetResponse.from_dict(fixed),
+    )
+
+
+def _no_content() -> Response[object]:
+    return Response(
+        status_code=HTTPStatus.NO_CONTENT, content=b"", headers={}, parsed=None
+    )
+
+
+def _error(status: HTTPStatus, detail: str) -> Response[object]:
+    return Response(
+        status_code=status,
+        content=f'{{"errors":[{{"detail":"{detail}"}}]}}'.encode(),
+        headers={},
+        parsed=None,
+    )
+
+
+def _attachment_body_with_type(
+    body: Mapping[str, object], comment_type: str
+) -> dict[str, object]:
+    fixed = dict(body)
+    data = fixed.get("data")
+    if isinstance(data, list):
+        fixed["data"] = [
+            {**item, "type": comment_type} if isinstance(item, dict) else item
+            for item in data
+        ]
+    return fixed
+
+
+@pytest.fixture(autouse=True)
+def _patch_comment_endpoints(mock_client: MagicMock):  # type: ignore[no-untyped-def]
+    """Bridge old client-mock assertions to generated endpoints used by the tool."""
+
+    mock_client.get = AsyncMock()
+    mock_client.post = AsyncMock()
+    mock_client.patch = AsyncMock()
+
+    async def get_document(
+        project_id: str, space_id: str, document_name: str, **kwargs: object
+    ):  # type: ignore[no-untyped-def]
+        params = kwargs["fields"].to_dict()
+        params.update(
+            {
+                "include": kwargs["include"],
+                "page[size]": kwargs["pagesize"],
+                "page[number]": kwargs["pagenumber"],
+            }
+        )
+        body = await mock_client.get(
+            f"/projects/{project_id}/spaces/{space_id}/documents/{document_name}/comments",
+            params=params,
+        )
+        return _doc_list_ok(body)
+
+    async def get_work_item(project_id: str, work_item_id: str, **kwargs: object):  # type: ignore[no-untyped-def]
+        params = kwargs["fields"].to_dict()
+        params.update(
+            {
+                "include": kwargs["include"],
+                "page[size]": kwargs["pagesize"],
+                "page[number]": kwargs["pagenumber"],
+            }
+        )
+        body = await mock_client.get(
+            f"/projects/{project_id}/workitems/{work_item_id}/comments",
+            params=params,
+        )
+        return _work_item_list_ok(body)
+
+    async def post_document(
+        project_id: str, space_id: str, document_name: str, **kwargs: object
+    ):  # type: ignore[no-untyped-def]
+        body = await mock_client.post(
+            f"/projects/{project_id}/spaces/{space_id}/documents/{document_name}/comments",
+            json=kwargs["body"].to_dict(),
+        )
+        return _doc_post_ok(body)
+
+    async def post_work_item(project_id: str, work_item_id: str, **kwargs: object):  # type: ignore[no-untyped-def]
+        body = await mock_client.post(
+            f"/projects/{project_id}/workitems/{work_item_id}/comments",
+            json=kwargs["body"].to_dict(),
+        )
+        return _work_item_post_ok(body)
+
+    async def patch_document(
+        project_id: str,
+        space_id: str,
+        document_name: str,
+        comment_id: str,
+        **kwargs: object,
+    ):  # type: ignore[no-untyped-def]
+        await mock_client.patch(
+            f"/projects/{project_id}/spaces/{space_id}/documents/{document_name}/comments/{comment_id}",
+            json=kwargs["body"].to_dict(),
+        )
+        return _no_content()
+
+    async def patch_work_item(
+        project_id: str, work_item_id: str, comment_id: str, **kwargs: object
+    ):  # type: ignore[no-untyped-def]
+        await mock_client.patch(
+            f"/projects/{project_id}/workitems/{work_item_id}/comments/{comment_id}",
+            json=kwargs["body"].to_dict(),
+        )
+        return _no_content()
+
+    async def get_document_attachments(*args: str, **kwargs: object):  # type: ignore[no-untyped-def]
+        body = await mock_client.get("/guard/document-attachments")
+        return _doc_attachments_ok(body)
+
+    async def get_work_item_attachments(*args: str, **kwargs: object):  # type: ignore[no-untyped-def]
+        body = await mock_client.get("/guard/work-item-attachments")
+        return _work_item_attachments_ok(body)
+
+    with (
+        patch(_LIST_DOCUMENT_ENDPOINT, new=AsyncMock(side_effect=get_document)),
+        patch(_LIST_WORK_ITEM_ENDPOINT, new=AsyncMock(side_effect=get_work_item)),
+        patch(_POST_DOCUMENT_ENDPOINT, new=AsyncMock(side_effect=post_document)),
+        patch(_POST_WORK_ITEM_ENDPOINT, new=AsyncMock(side_effect=post_work_item)),
+        patch(_PATCH_DOCUMENT_ENDPOINT, new=AsyncMock(side_effect=patch_document)),
+        patch(_PATCH_WORK_ITEM_ENDPOINT, new=AsyncMock(side_effect=patch_work_item)),
+        patch(
+            _DOCUMENT_ATTACHMENTS_ENDPOINT,
+            new=AsyncMock(side_effect=get_document_attachments),
+        ),
+        patch(
+            _WORK_ITEM_ATTACHMENTS_ENDPOINT,
+            new=AsyncMock(side_effect=get_work_item_attachments),
+        ),
+    ):
+        yield
+
 
 class TestListDocumentComments:
     """``list_document_comments`` tool."""
@@ -47,7 +280,7 @@ class TestListDocumentComments:
     async def test_returns_paginated_result(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        mock_client.get.return_value = {
+        body = {
             "data": [
                 {
                     "type": "document_comments",
@@ -71,14 +304,17 @@ class TestListDocumentComments:
             "meta": {"totalCount": 1},
         }
 
-        result = await list_document_comments(
-            mock_ctx,
-            project_id="proj1",
-            space_id="Design",
-            document_name="SRS",
-            page_size=100,
-            page_number=1,
-        )
+        with patch(
+            _LIST_DOCUMENT_ENDPOINT, new=AsyncMock(return_value=_doc_list_ok(body))
+        ):
+            result = await list_document_comments(
+                mock_ctx,
+                project_id="proj1",
+                space_id="Design",
+                document_name="SRS",
+                page_size=100,
+                page_number=1,
+            )
 
         assert isinstance(result, PaginatedResult)
         assert result.total_count == 1
@@ -90,7 +326,7 @@ class TestListDocumentComments:
         comment = result.items[0]
         assert isinstance(comment, Comment)
         assert comment.id == "cmt-1"
-        assert comment.created == "2026-04-01T12:00:00Z"
+        assert comment.created == "2026-04-01T12:00:00+00:00"
         assert comment.resolved is False
         assert comment.text == "<p>Review me</p>"
         assert comment.text_format == "text/html"
@@ -101,7 +337,7 @@ class TestListDocumentComments:
     async def test_extracts_thread_relationships(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        mock_client.get.return_value = {
+        body = {
             "data": [
                 {
                     "type": "document_comments",
@@ -138,14 +374,17 @@ class TestListDocumentComments:
             "meta": {"totalCount": 1},
         }
 
-        result = await list_document_comments(
-            mock_ctx,
-            project_id="proj1",
-            space_id="Design",
-            document_name="SRS",
-            page_size=100,
-            page_number=1,
-        )
+        with patch(
+            _LIST_DOCUMENT_ENDPOINT, new=AsyncMock(return_value=_doc_list_ok(body))
+        ):
+            result = await list_document_comments(
+                mock_ctx,
+                project_id="proj1",
+                space_id="Design",
+                document_name="SRS",
+                page_size=100,
+                page_number=1,
+            )
 
         comment = result.items[0]
         assert comment.resolved is True
@@ -155,7 +394,7 @@ class TestListDocumentComments:
     async def test_handles_plain_text_format(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        mock_client.get.return_value = {
+        body = {
             "data": [
                 {
                     "type": "document_comments",
@@ -175,14 +414,17 @@ class TestListDocumentComments:
             "meta": {"totalCount": 1},
         }
 
-        result = await list_document_comments(
-            mock_ctx,
-            project_id="proj1",
-            space_id="Design",
-            document_name="SRS",
-            page_size=100,
-            page_number=1,
-        )
+        with patch(
+            _LIST_DOCUMENT_ENDPOINT, new=AsyncMock(return_value=_doc_list_ok(body))
+        ):
+            result = await list_document_comments(
+                mock_ctx,
+                project_id="proj1",
+                space_id="Design",
+                document_name="SRS",
+                page_size=100,
+                page_number=1,
+            )
 
         comment = result.items[0]
         assert comment.text_format == "text/plain"
@@ -191,7 +433,7 @@ class TestListDocumentComments:
     async def test_missing_relationships_default_to_none(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        mock_client.get.return_value = {
+        body = {
             "data": [
                 {
                     "type": "document_comments",
@@ -206,14 +448,17 @@ class TestListDocumentComments:
             "meta": {"totalCount": 1},
         }
 
-        result = await list_document_comments(
-            mock_ctx,
-            project_id="proj1",
-            space_id="Design",
-            document_name="SRS",
-            page_size=100,
-            page_number=1,
-        )
+        with patch(
+            _LIST_DOCUMENT_ENDPOINT, new=AsyncMock(return_value=_doc_list_ok(body))
+        ):
+            result = await list_document_comments(
+                mock_ctx,
+                project_id="proj1",
+                space_id="Design",
+                document_name="SRS",
+                page_size=100,
+                page_number=1,
+            )
 
         comment = result.items[0]
         assert comment.parent_comment_id is None
@@ -224,7 +469,7 @@ class TestListDocumentComments:
     async def test_signals_has_more_when_total_exceeds_page(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        mock_client.get.return_value = {
+        body = {
             "data": [
                 {
                     "type": "document_comments",
@@ -242,14 +487,17 @@ class TestListDocumentComments:
             "meta": {"totalCount": 5},
         }
 
-        result = await list_document_comments(
-            mock_ctx,
-            project_id="proj1",
-            space_id="Design",
-            document_name="SRS",
-            page_size=2,
-            page_number=1,
-        )
+        with patch(
+            _LIST_DOCUMENT_ENDPOINT, new=AsyncMock(return_value=_doc_list_ok(body))
+        ):
+            result = await list_document_comments(
+                mock_ctx,
+                project_id="proj1",
+                space_id="Design",
+                document_name="SRS",
+                page_size=2,
+                page_number=1,
+            )
 
         assert result.total_count == 5
         assert result.has_more is True
@@ -258,59 +506,55 @@ class TestListDocumentComments:
     async def test_passes_pagination_and_fieldset_params(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        mock_client.get.return_value = {"data": []}
+        endpoint = AsyncMock(return_value=_doc_list_ok({"data": []}))
 
-        await list_document_comments(
-            mock_ctx,
-            project_id="proj1",
-            space_id="_default",
-            document_name="SRS",
-            page_size=25,
-            page_number=3,
-        )
+        with patch(_LIST_DOCUMENT_ENDPOINT, new=endpoint):
+            await list_document_comments(
+                mock_ctx,
+                project_id="proj1",
+                space_id="_default",
+                document_name="SRS",
+                page_size=25,
+                page_number=3,
+            )
 
-        calls = mock_client.get.call_args_list
-        assert len(calls) == 1
-        assert calls[0][0][0] == (
-            "/projects/proj1/spaces/_default/documents/SRS/comments"
-        )
-        params = calls[0][1]["params"]
+        assert endpoint.call_count == 1
+        assert endpoint.call_args.args == ("proj1", "_default", "SRS")
+        params = endpoint.call_args.kwargs["fields"].to_dict()
         assert params["fields[document_comments]"] == (
             "created,resolved,text,author,parentComment,childComments"
         )
-        assert params["include"] == "childComments,author"
+        assert endpoint.call_args.kwargs["include"] == "childComments,author"
         assert params["fields[users]"] == "name"
-        assert params["page[size]"] == 25
-        assert params["page[number]"] == 3
+        assert endpoint.call_args.kwargs["pagesize"] == 25
+        assert endpoint.call_args.kwargs["pagenumber"] == 3
 
     async def test_url_encodes_space_and_document_name(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        mock_client.get.return_value = {"data": []}
+        endpoint = AsyncMock(return_value=_doc_list_ok({"data": []}))
 
-        await list_document_comments(
-            mock_ctx,
-            project_id="proj1",
-            space_id="My Space",
-            document_name="A/B Doc",
-            page_size=100,
-            page_number=1,
-        )
+        with patch(_LIST_DOCUMENT_ENDPOINT, new=endpoint):
+            await list_document_comments(
+                mock_ctx,
+                project_id="proj1",
+                space_id="My Space",
+                document_name="A/B Doc",
+                page_size=100,
+                page_number=1,
+            )
 
-        path = mock_client.get.call_args_list[0][0][0]
-        assert path == (
-            "/projects/proj1/spaces/My%20Space/documents/A%2FB%20Doc/comments"
-        )
+        assert endpoint.call_args.args == ("proj1", "My%20Space", "A%2FB%20Doc")
 
     async def test_not_found_raises_value_error(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        mock_client.get.side_effect = PolarionNotFoundError(
-            "Not found",
-            status_code=404,
-        )
+        endpoint = AsyncMock(return_value=_error(HTTPStatus.NOT_FOUND, "Not found"))
 
-        with pytest.raises(ValueError, match="Design/SRS"):
+        with (
+            patch(_LIST_DOCUMENT_ENDPOINT, new=endpoint),
+            pytest.raises(ValueError, match="Design/SRS"),
+        ):
             await list_document_comments(
                 mock_ctx,
                 project_id="proj1",
@@ -323,12 +567,12 @@ class TestListDocumentComments:
     async def test_auth_error_raises_permission_error(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        mock_client.get.side_effect = PolarionAuthError(
-            "Forbidden",
-            status_code=403,
-        )
+        endpoint = AsyncMock(return_value=_error(HTTPStatus.FORBIDDEN, "Forbidden"))
 
-        with pytest.raises(PermissionError, match="POLARION_PAT"):
+        with (
+            patch(_LIST_DOCUMENT_ENDPOINT, new=endpoint),
+            pytest.raises(PermissionError, match="POLARION_PAT"),
+        ):
             await list_document_comments(
                 mock_ctx,
                 project_id="proj1",
@@ -341,12 +585,14 @@ class TestListDocumentComments:
     async def test_polarion_error_raises_runtime_error(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        mock_client.get.side_effect = PolarionError(
-            "Boom",
-            status_code=500,
+        endpoint = AsyncMock(
+            return_value=_error(HTTPStatus.INTERNAL_SERVER_ERROR, "Boom")
         )
 
-        with pytest.raises(RuntimeError, match="Failed to list comments"):
+        with (
+            patch(_LIST_DOCUMENT_ENDPOINT, new=endpoint),
+            pytest.raises(RuntimeError, match="Failed to list comments"),
+        ):
             await list_document_comments(
                 mock_ctx,
                 project_id="proj1",
@@ -406,7 +652,7 @@ class TestListWorkItemComments:
         comment = result.items[0]
         assert isinstance(comment, Comment)
         assert comment.id == "cmt-1"
-        assert comment.created == "2026-04-01T12:00:00Z"
+        assert comment.created == "2026-04-01T12:00:00+00:00"
         assert comment.resolved is False
         assert comment.title == "Needs review"
         assert comment.text == "<p>Review me</p>"

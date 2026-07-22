@@ -8,6 +8,20 @@ from __future__ import annotations
 from typing import cast
 
 from fastmcp import Context
+from polarion_rest_api_client.open_api_client.api.test_runs import (
+    get_test_run as get_test_run_endpoint,
+)
+from polarion_rest_api_client.open_api_client.api.test_runs import (
+    get_test_runs,
+    patch_test_runs,
+    post_test_runs,
+)
+from polarion_rest_api_client.open_api_client.models import (
+    SparseFields,
+    TestrunsListPatchRequest,
+    TestrunsListPostRequest,
+)
+from polarion_rest_api_client.open_api_client.types import UNSET
 from pydantic import Field
 
 from polarion_mcp.core.exceptions import (
@@ -163,9 +177,13 @@ async def create_test_runs(
             payload_preview=payload,
         )
 
-    path = f"/projects/{encode_path_segment(project_id)}/testruns"
     try:
-        response = await client.post(path, json=cast(dict[str, object], payload))
+        result = await post_test_runs.asyncio_detailed(
+            encode_path_segment(project_id),
+            client=client.api,
+            body=TestrunsListPostRequest.from_dict(cast(dict[str, object], payload)),
+        )
+        response = client.unwrap(result).to_dict()
     except PolarionAuthError as exc:
         raise PermissionError(
             "Cannot create test runs -- check your POLARION_PAT permissions."
@@ -284,9 +302,13 @@ async def update_test_runs(
             payload_preview=payload,
         )
 
-    path = f"/projects/{encode_path_segment(project_id)}/testruns"
     try:
-        await client.patch(path, json=cast(dict[str, object], payload))
+        result = await patch_test_runs.asyncio_detailed(
+            encode_path_segment(project_id),
+            client=client.api,
+            body=TestrunsListPatchRequest.from_dict(cast(dict[str, object], payload)),
+        )
+        client.check(result)
     except PolarionAuthError as exc:
         raise PermissionError(
             "Cannot update test runs -- check your POLARION_PAT permissions."
@@ -338,22 +360,24 @@ async def list_test_runs(  # noqa: PLR0913
     from an unfiltered page first.
     """
     client = get_client(ctx)
-    params: dict[str, str | int] = {
-        "fields[testruns]": TEST_RUN_LIST_FIELDS,
-        "include": "author",
-        "fields[users]": "name",
-        "page[size]": page_size,
-        "page[number]": page_number,
-    }
-    if query is not None:
-        params["query"] = query
-    if templates:
-        params["templates"] = "true"
+    fields = SparseFields.from_dict(
+        {
+            "fields[testruns]": TEST_RUN_LIST_FIELDS,
+            "fields[users]": "name",
+        }
+    )
     try:
-        response = await client.get(
-            f"/projects/{encode_path_segment(project_id)}/testruns",
-            params=params,
+        result = await get_test_runs.asyncio_detailed(
+            encode_path_segment(project_id),
+            client=client.api,
+            fields=fields,
+            include="author",
+            query=query if query is not None else UNSET,
+            templates=True if templates else UNSET,
+            pagesize=page_size,
+            pagenumber=page_number,
         )
+        response = client.unwrap(result).to_dict()
     except PolarionNotFoundError as exc:
         raise ValueError(
             f"Project '{project_id}' not found. "
@@ -394,19 +418,20 @@ async def get_test_run(
     is true. Never feed back a blanked (flag=False) body.
     """
     client = get_client(ctx)
-    path = (
-        f"/projects/{encode_path_segment(project_id)}"
-        f"/testruns/{encode_path_segment(test_run_id)}"
-    )
     try:
-        response = await client.get(
-            path,
-            params={
-                "fields[testruns]": TEST_RUN_DETAIL_FIELDS,
-                "include": "author",
-                "fields[users]": "name",
-            },
+        result = await get_test_run_endpoint.asyncio_detailed(
+            encode_path_segment(project_id),
+            encode_path_segment(test_run_id),
+            client=client.api,
+            fields=SparseFields.from_dict(
+                {
+                    "fields[testruns]": TEST_RUN_DETAIL_FIELDS,
+                    "fields[users]": "name",
+                }
+            ),
+            include="author",
         )
+        response = client.unwrap(result).to_dict()
     except PolarionNotFoundError as exc:
         raise ValueError(
             f"Test run '{test_run_id}' not found in project '{project_id}'. "

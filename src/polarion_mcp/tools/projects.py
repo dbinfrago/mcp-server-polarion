@@ -8,6 +8,9 @@ from __future__ import annotations
 import logging
 
 from fastmcp import Context
+from polarion_rest_api_client.open_api_client.api.projects import get_projects
+from polarion_rest_api_client.open_api_client.models.sparse_fields import SparseFields
+from polarion_rest_api_client.open_api_client.types import UNSET
 from pydantic import Field
 
 from polarion_mcp.core.exceptions import (
@@ -54,15 +57,16 @@ async def list_projects(
     rejected.
     """
     client = get_client(ctx)
-    params: dict[str, str | int] = {
-        "fields[projects]": "id,name,active",
-        "page[size]": page_size,
-        "page[number]": page_number,
-    }
-    if query is not None:
-        params["query"] = query
+    fields = SparseFields.from_dict({"fields[projects]": "id,name,active"})
     try:
-        response = await client.get("/projects", params=params)
+        result = await get_projects.asyncio_detailed(
+            client=client.api,
+            fields=fields,
+            pagesize=page_size,
+            pagenumber=page_number,
+            query=query if query is not None else UNSET,
+        )
+        parsed = client.unwrap(result)
     except PolarionAuthError as exc:
         raise PermissionError(
             "Cannot list projects -- check your POLARION_PAT permissions."
@@ -70,6 +74,7 @@ async def list_projects(
     except PolarionError as exc:
         raise RuntimeError(f"Failed to list projects: {exc.message}") from exc
 
+    response = parsed.to_dict()
     data = response.get("data", [])
     items: list[ProjectSummary] = []
     if isinstance(data, list):

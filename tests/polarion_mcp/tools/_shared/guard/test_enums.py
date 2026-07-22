@@ -7,15 +7,16 @@ blocked, not skipped).
 
 from __future__ import annotations
 
-from unittest.mock import AsyncMock
+from http import HTTPStatus
+from unittest.mock import AsyncMock, patch
 
 import pytest
-
-from polarion_mcp.core.exceptions import (
-    PolarionAuthError,
-    PolarionError,
-    PolarionNotFoundError,
+from polarion_rest_api_client.open_api_client.models import (
+    EnumerationsSingleGetResponse,
+    EnumOptionsActionResponseBody,
 )
+from polarion_rest_api_client.open_api_client.types import Response
+
 from polarion_mcp.tools._shared import cache as cache_mod
 from polarion_mcp.tools._shared.guard import guard_work_item_enums
 from polarion_mcp.tools._shared.guard.enums import (
@@ -27,6 +28,47 @@ from tests.polarion_mcp.tools._shared.guard._builders import (
     project_enum_response,
 )
 
+_WORK_ITEM_OPTIONS_ENDPOINT = (
+    "polarion_mcp.tools._shared.guard.enums."
+    "get_available_enum_options_for_work_item_type.asyncio_detailed"
+)
+_DOCUMENT_OPTIONS_ENDPOINT = (
+    "polarion_mcp.tools._shared.guard.enums."
+    "get_available_enum_options_for_document_type.asyncio_detailed"
+)
+_PROJECT_ENUM_ENDPOINT = (
+    "polarion_mcp.tools._shared.guard.enums.get_project_enumeration.asyncio_detailed"
+)
+
+
+def _ok(
+    model: EnumOptionsActionResponseBody | EnumerationsSingleGetResponse,
+) -> Response[EnumOptionsActionResponseBody | EnumerationsSingleGetResponse]:
+    return Response(status_code=HTTPStatus.OK, content=b"", headers={}, parsed=model)
+
+
+def _error(
+    status: HTTPStatus, detail: str
+) -> Response[EnumOptionsActionResponseBody | EnumerationsSingleGetResponse]:
+    return Response(
+        status_code=status,
+        content=f'{{"errors":[{{"detail":"{detail}"}}]}}'.encode(),
+        headers={},
+        parsed=None,
+    )
+
+
+def _enum_endpoint(ids: list[str]) -> AsyncMock:
+    model = EnumOptionsActionResponseBody.from_dict(enum_response(ids))
+    return AsyncMock(return_value=_ok(model))
+
+
+def _project_enum_endpoint(enum_name: str, ids: list[str]) -> AsyncMock:
+    model = EnumerationsSingleGetResponse.from_dict(
+        project_enum_response(enum_name, ids)
+    )
+    return AsyncMock(return_value=_ok(model))
+
 
 class TestFetchEnumOptionIds:
     """Direct ``getAvailableOptions`` parsing + caching."""
@@ -34,43 +76,53 @@ class TestFetchEnumOptionIds:
     async def test_first_call_hits_polarion_and_parses_ids(
         self, mock_client: AsyncMock
     ) -> None:
-        mock_client.get.return_value = enum_response(["must_have", "should_have"])
+        endpoint = _enum_endpoint(["must_have", "should_have"])
 
-        ids = await fetch_enum_option_ids(
-            mock_client, "P", "workitems", "severity", "task"
-        )
+        with patch(_WORK_ITEM_OPTIONS_ENDPOINT, new=endpoint):
+            ids = await fetch_enum_option_ids(
+                mock_client, "P", "workitems", "severity", "task"
+            )
 
         assert ids == frozenset({"must_have", "should_have"})
-        mock_client.get.assert_awaited_once()
-        path, kwargs = (
-            mock_client.get.call_args.args[0],
-            mock_client.get.call_args.kwargs,
-        )
-        expected = "/projects/P/workitems/fields/severity/actions/getAvailableOptions"
-        assert path == expected
-        assert kwargs["params"]["type"] == "task"
-        assert kwargs["params"]["page[size]"] == 100
+        endpoint.assert_awaited_once()
+        args = endpoint.call_args.args
+        kwargs = endpoint.call_args.kwargs
+        assert args == ("P", "severity")
+        assert kwargs["client"] is mock_client.api
+        assert kwargs["type_"] == "task"
+        assert kwargs["pagesize"] == 100
+        assert kwargs["pagenumber"] == 1
 
     async def test_second_call_uses_cache(self, mock_client: AsyncMock) -> None:
-        mock_client.get.return_value = enum_response(["a", "b"])
+        endpoint = _enum_endpoint(["a", "b"])
 
-        await fetch_enum_option_ids(mock_client, "P", "workitems", "severity", "task")
-        await fetch_enum_option_ids(mock_client, "P", "workitems", "severity", "task")
+        with patch(_WORK_ITEM_OPTIONS_ENDPOINT, new=endpoint):
+            await fetch_enum_option_ids(
+                mock_client, "P", "workitems", "severity", "task"
+            )
+            await fetch_enum_option_ids(
+                mock_client, "P", "workitems", "severity", "task"
+            )
 
-        assert mock_client.get.await_count == 1
+        assert endpoint.await_count == 1
 
     async def test_cache_expiry_re_fetches(
         self, mock_client: AsyncMock, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        mock_client.get.return_value = enum_response(["a"])
+        endpoint = _enum_endpoint(["a"])
         clock = [1000.0]
         monkeypatch.setattr(cache_mod, "_now", lambda: clock[0])
 
-        await fetch_enum_option_ids(mock_client, "P", "workitems", "severity", "task")
-        clock[0] += 61.0  # past the 60s TTL
-        await fetch_enum_option_ids(mock_client, "P", "workitems", "severity", "task")
+        with patch(_WORK_ITEM_OPTIONS_ENDPOINT, new=endpoint):
+            await fetch_enum_option_ids(
+                mock_client, "P", "workitems", "severity", "task"
+            )
+            clock[0] += 61.0  # past the 60s TTL
+            await fetch_enum_option_ids(
+                mock_client, "P", "workitems", "severity", "task"
+            )
 
-        assert mock_client.get.await_count == 2
+        assert endpoint.await_count == 2
 
     async def test_polarion_error_blocks_write_and_logs(
         self,
@@ -84,9 +136,14 @@ class TestFetchEnumOptionIds:
 
         monkeypatch.setattr(logging.getLogger("polarion_mcp"), "propagate", True)
         caplog.set_level("WARNING", logger="polarion_mcp.tools._shared.guard")
-        mock_client.get.side_effect = PolarionError("backend down")
+        endpoint = AsyncMock(
+            return_value=_error(HTTPStatus.INTERNAL_SERVER_ERROR, "backend down")
+        )
 
-        with pytest.raises(RuntimeError, match="Refusing the write"):
+        with (
+            patch(_WORK_ITEM_OPTIONS_ENDPOINT, new=endpoint),
+            pytest.raises(RuntimeError, match="Refusing the write"),
+        ):
             await fetch_enum_option_ids(
                 mock_client, "P", "workitems", "severity", "task"
             )
@@ -96,9 +153,12 @@ class TestFetchEnumOptionIds:
     async def test_auth_error_raises_permission_error(
         self, mock_client: AsyncMock
     ) -> None:
-        mock_client.get.side_effect = PolarionAuthError("forbidden", status_code=403)
+        endpoint = AsyncMock(return_value=_error(HTTPStatus.FORBIDDEN, "forbidden"))
 
-        with pytest.raises(PermissionError, match="lacks permission"):
+        with (
+            patch(_WORK_ITEM_OPTIONS_ENDPOINT, new=endpoint),
+            pytest.raises(PermissionError, match="POLARION_PAT"),
+        ):
             await fetch_enum_option_ids(
                 mock_client, "P", "workitems", "severity", "task"
             )
@@ -114,58 +174,88 @@ class TestFetchEnumOptionIds:
 
         monkeypatch.setattr(logging.getLogger("polarion_mcp"), "propagate", True)
         caplog.set_level("WARNING", logger="polarion_mcp.tools._shared.guard")
-        mock_client.get.side_effect = PolarionNotFoundError(
-            "no such endpoint", status_code=404
+        endpoint = AsyncMock(
+            return_value=_error(HTTPStatus.NOT_FOUND, "no such endpoint")
         )
 
-        ids = await fetch_enum_option_ids(
-            mock_client, "P", "workitems", "severity", "task"
-        )
+        with patch(_WORK_ITEM_OPTIONS_ENDPOINT, new=endpoint):
+            ids = await fetch_enum_option_ids(
+                mock_client, "P", "workitems", "severity", "task"
+            )
 
         assert ids == frozenset()
         assert any("404" in r.message for r in caplog.records)
 
     async def test_not_found_result_is_cached(self, mock_client: AsyncMock) -> None:
         # Deferred result cached; missing endpoint not re-probed within TTL.
-        mock_client.get.side_effect = PolarionNotFoundError("nope", status_code=404)
+        endpoint = AsyncMock(return_value=_error(HTTPStatus.NOT_FOUND, "nope"))
 
-        await fetch_enum_option_ids(mock_client, "P", "workitems", "severity", "task")
-        await fetch_enum_option_ids(mock_client, "P", "workitems", "severity", "task")
+        with patch(_WORK_ITEM_OPTIONS_ENDPOINT, new=endpoint):
+            await fetch_enum_option_ids(
+                mock_client, "P", "workitems", "severity", "task"
+            )
+            await fetch_enum_option_ids(
+                mock_client, "P", "workitems", "severity", "task"
+            )
 
-        assert mock_client.get.await_count == 1
+        assert endpoint.await_count == 1
 
     async def test_guard_defers_when_options_unsupported(
         self, mock_client: AsyncMock
     ) -> None:
         # 404 on options endpoint let enum write through, no raise.
-        mock_client.get.side_effect = PolarionNotFoundError("nope", status_code=404)
+        endpoint = AsyncMock(return_value=_error(HTTPStatus.NOT_FOUND, "nope"))
 
-        await guard_work_item_enums(
-            mock_client, "P", "task", severity="anything"
-        )  # must not raise
+        with patch(_WORK_ITEM_OPTIONS_ENDPOINT, new=endpoint):
+            await guard_work_item_enums(
+                mock_client, "P", "task", severity="anything"
+            )  # must not raise
 
     async def test_unknown_resource_field_returns_empty_set(
         self, mock_client: AsyncMock
     ) -> None:
-        mock_client.get.return_value = {"data": [], "meta": {"totalCount": 0}}
+        endpoint = _enum_endpoint([])
 
-        ids = await fetch_enum_option_ids(
-            mock_client, "P", "workitems", "weirdField", "task"
-        )
+        with patch(_WORK_ITEM_OPTIONS_ENDPOINT, new=endpoint):
+            ids = await fetch_enum_option_ids(
+                mock_client, "P", "workitems", "weirdField", "task"
+            )
 
         assert ids == frozenset()
+
+    async def test_document_resource_uses_document_endpoint(
+        self, mock_client: AsyncMock
+    ) -> None:
+        endpoint = _enum_endpoint(["requirement"])
+
+        with patch(_DOCUMENT_OPTIONS_ENDPOINT, new=endpoint):
+            ids = await fetch_enum_option_ids(
+                mock_client, "P", "documents", "status", "specification"
+            )
+
+        assert ids == frozenset({"requirement"})
+        args = endpoint.call_args.args
+        kwargs = endpoint.call_args.kwargs
+        assert args == ("P", "status")
+        assert kwargs["type_"] == "specification"
+        assert kwargs["pagesize"] == 100
+        assert kwargs["pagenumber"] == 1
 
     async def test_malformed_data_entries_are_skipped(
         self, mock_client: AsyncMock
     ) -> None:
-        mock_client.get.return_value = {
-            "data": [{"id": "ok"}, "bare-string", {"name": "no-id"}, {"id": ""}],
-            "meta": {},
-        }
-
-        ids = await fetch_enum_option_ids(
-            mock_client, "P", "workitems", "severity", "task"
+        model = EnumOptionsActionResponseBody.from_dict(
+            {
+                "data": [{"id": "ok"}, {"name": "no-id"}, {"id": ""}],
+                "meta": {},
+            }
         )
+        endpoint = AsyncMock(return_value=_ok(model))
+
+        with patch(_WORK_ITEM_OPTIONS_ENDPOINT, new=endpoint):
+            ids = await fetch_enum_option_ids(
+                mock_client, "P", "workitems", "severity", "task"
+            )
 
         assert ids == frozenset({"ok"})
 
@@ -176,90 +266,108 @@ class TestFetchProjectEnumOptionIds:
     async def test_first_call_hits_polarion_and_parses_dict_options(
         self, mock_client: AsyncMock
     ) -> None:
-        mock_client.get.return_value = project_enum_response(
+        endpoint = _project_enum_endpoint(
             "workitem-link-role", ["parent", "relates_to"]
         )
 
-        result = await fetch_project_enum_option_ids(
-            mock_client, "P", "workitem-link-role"
-        )
+        with patch(_PROJECT_ENUM_ENDPOINT, new=endpoint):
+            result = await fetch_project_enum_option_ids(
+                mock_client, "P", "workitem-link-role"
+            )
 
         assert result == frozenset({"parent", "relates_to"})
-        mock_client.get.assert_awaited_once()
-        path, kwargs = (
-            mock_client.get.call_args.args[0],
-            mock_client.get.call_args.kwargs,
-        )
-        assert path == "/projects/P/enumerations/~/workitem-link-role/~"
-        assert kwargs["params"]["fields[enumerations]"] == "@all"
+        endpoint.assert_awaited_once()
+        args = endpoint.call_args.args
+        kwargs = endpoint.call_args.kwargs
+        assert args == ("P", "~", "workitem-link-role", "~")
+        assert kwargs["client"] is mock_client.api
+        assert kwargs["fields"].to_dict()["fields[enumerations]"] == "@all"
 
     async def test_second_call_uses_cache(self, mock_client: AsyncMock) -> None:
-        mock_client.get.return_value = project_enum_response(
-            "hyperlink-role", ["ref_int", "ref_ext"]
-        )
+        endpoint = _project_enum_endpoint("hyperlink-role", ["ref_int", "ref_ext"])
 
-        await fetch_project_enum_option_ids(mock_client, "P", "hyperlink-role")
-        await fetch_project_enum_option_ids(mock_client, "P", "hyperlink-role")
+        with patch(_PROJECT_ENUM_ENDPOINT, new=endpoint):
+            await fetch_project_enum_option_ids(mock_client, "P", "hyperlink-role")
+            await fetch_project_enum_option_ids(mock_client, "P", "hyperlink-role")
 
-        assert mock_client.get.await_count == 1
+        assert endpoint.await_count == 1
 
     async def test_cache_expiry_re_fetches(
         self, mock_client: AsyncMock, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        mock_client.get.return_value = project_enum_response("hyperlink-role", ["a"])
+        endpoint = _project_enum_endpoint("hyperlink-role", ["a"])
         clock = [1000.0]
         monkeypatch.setattr(cache_mod, "_now", lambda: clock[0])
 
-        await fetch_project_enum_option_ids(mock_client, "P", "hyperlink-role")
-        clock[0] += cache_mod._GUARD_TTL_SECONDS + 1
-        await fetch_project_enum_option_ids(mock_client, "P", "hyperlink-role")
+        with patch(_PROJECT_ENUM_ENDPOINT, new=endpoint):
+            await fetch_project_enum_option_ids(mock_client, "P", "hyperlink-role")
+            clock[0] += cache_mod._GUARD_TTL_SECONDS + 1
+            await fetch_project_enum_option_ids(mock_client, "P", "hyperlink-role")
 
-        assert mock_client.get.await_count == 2
+        assert endpoint.await_count == 2
 
     async def test_polarion_error_blocks_write(self, mock_client: AsyncMock) -> None:
-        mock_client.get.side_effect = PolarionError("backend down")
+        endpoint = AsyncMock(
+            return_value=_error(HTTPStatus.INTERNAL_SERVER_ERROR, "backend down")
+        )
 
-        with pytest.raises(RuntimeError, match="Refusing the write"):
+        with (
+            patch(_PROJECT_ENUM_ENDPOINT, new=endpoint),
+            pytest.raises(RuntimeError, match="Refusing the write"),
+        ):
             await fetch_project_enum_option_ids(mock_client, "P", "workitem-link-role")
 
     async def test_auth_error_raises_permission_error(
         self, mock_client: AsyncMock
     ) -> None:
-        mock_client.get.side_effect = PolarionAuthError("forbidden", status_code=403)
+        endpoint = AsyncMock(return_value=_error(HTTPStatus.FORBIDDEN, "forbidden"))
 
-        with pytest.raises(PermissionError, match="lacks permission"):
+        with (
+            patch(_PROJECT_ENUM_ENDPOINT, new=endpoint),
+            pytest.raises(PermissionError, match="POLARION_PAT"),
+        ):
             await fetch_project_enum_option_ids(mock_client, "P", "workitem-link-role")
 
     async def test_not_found_defers_with_empty_set(
         self, mock_client: AsyncMock
     ) -> None:
-        mock_client.get.side_effect = PolarionNotFoundError("nope", status_code=404)
+        endpoint = AsyncMock(return_value=_error(HTTPStatus.NOT_FOUND, "nope"))
 
-        result = await fetch_project_enum_option_ids(
-            mock_client, "P", "workitem-link-role"
-        )
+        with patch(_PROJECT_ENUM_ENDPOINT, new=endpoint):
+            result = await fetch_project_enum_option_ids(
+                mock_client, "P", "workitem-link-role"
+            )
 
         assert result == frozenset()
 
     async def test_not_found_result_is_cached(self, mock_client: AsyncMock) -> None:
-        mock_client.get.side_effect = PolarionNotFoundError("nope", status_code=404)
+        endpoint = AsyncMock(return_value=_error(HTTPStatus.NOT_FOUND, "nope"))
 
-        await fetch_project_enum_option_ids(mock_client, "P", "workitem-link-role")
-        await fetch_project_enum_option_ids(mock_client, "P", "workitem-link-role")
+        with patch(_PROJECT_ENUM_ENDPOINT, new=endpoint):
+            await fetch_project_enum_option_ids(mock_client, "P", "workitem-link-role")
+            await fetch_project_enum_option_ids(mock_client, "P", "workitem-link-role")
 
-        assert mock_client.get.await_count == 1
+        assert endpoint.await_count == 1
 
     async def test_malformed_data_is_skipped(self, mock_client: AsyncMock) -> None:
-        mock_client.get.return_value = {
-            "data": {
-                "attributes": {
-                    "options": ["not-a-dict", {"id": ""}, {"id": "ok"}, {"name": "x"}]
+        model = EnumerationsSingleGetResponse.from_dict(
+            {
+                "data": {
+                    "attributes": {
+                        "options": [
+                            {"id": ""},
+                            {"id": "ok"},
+                            {"name": "x"},
+                        ]
+                    }
                 }
             }
-        }
-
-        result = await fetch_project_enum_option_ids(
-            mock_client, "P", "workitem-link-role"
         )
+        endpoint = AsyncMock(return_value=_ok(model))
+
+        with patch(_PROJECT_ENUM_ENDPOINT, new=endpoint):
+            result = await fetch_project_enum_option_ids(
+                mock_client, "P", "workitem-link-role"
+            )
 
         assert result == frozenset({"ok"})

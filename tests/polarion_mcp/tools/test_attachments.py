@@ -7,12 +7,29 @@ from __future__ import annotations
 
 import inspect
 import json
+from collections.abc import Iterator
+from http import HTTPStatus
 from pathlib import Path
 from typing import Annotated, get_type_hints
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from fastmcp.utilities.types import Image
+from polarion_rest_api_client.open_api_client.models import (
+    DocumentAttachmentsListGetResponse,
+    DocumentAttachmentsListPostRequest,
+    DocumentAttachmentsListPostResponse,
+    WorkitemAttachmentsListGetResponse,
+    WorkitemAttachmentsListPostRequest,
+    WorkitemAttachmentsListPostResponse,
+)
+from polarion_rest_api_client.open_api_client.models import (
+    TestrecordAttachmentsListPostRequest as _TestrecordAttachmentsListPostRequest,
+)
+from polarion_rest_api_client.open_api_client.models import (
+    TestrecordAttachmentsListPostResponse as _TestrecordAttachmentsListPostResponse,
+)
+from polarion_rest_api_client.open_api_client.types import Response
 from pydantic import TypeAdapter, ValidationError
 
 from polarion_mcp.core.exceptions import (
@@ -42,6 +59,136 @@ from polarion_mcp.tools.attachments import (
     list_document_attachments,
     list_work_item_attachments,
 )
+
+_LIST_DOCUMENT_ENDPOINT = (
+    "polarion_mcp.tools.attachments.get_document_attachments.asyncio_detailed"
+)
+_LIST_WORK_ITEM_ENDPOINT = (
+    "polarion_mcp.tools.attachments.get_work_item_attachments.asyncio_detailed"
+)
+_POST_DOCUMENT_ENDPOINT = (
+    "polarion_mcp.tools.attachments.post_document_item_attachments.asyncio_detailed"
+)
+_POST_WORK_ITEM_ENDPOINT = (
+    "polarion_mcp.tools.attachments.post_work_item_attachments.asyncio_detailed"
+)
+_POST_TEST_RECORD_ENDPOINT = (
+    "polarion_mcp.tools.attachments.post_test_record_attachments.asyncio_detailed"
+)
+
+
+def _ok(model_obj: object) -> Response[object]:
+    return Response(
+        status_code=HTTPStatus.OK, content=b"", headers={}, parsed=model_obj
+    )
+
+
+def _error(status: HTTPStatus, detail: str) -> Response[object]:
+    return Response(
+        status_code=status,
+        content=f'{{"errors":[{{"detail":"{detail}"}}]}}'.encode(),
+        headers={},
+        parsed=None,
+    )
+
+
+def _multipart_files(
+    body: object,
+) -> list[tuple[str, tuple[str | None, bytes, str | None]]]:
+    return [
+        ("files", (file.file_name, file.payload.read(), file.mime_type))
+        for file in body.files  # type: ignore[attr-defined]
+    ]
+
+
+@pytest.fixture(autouse=True)
+def _patch_attachment_endpoints(mock_client: MagicMock) -> Iterator[None]:
+    """Bridge legacy mock-client setup to the generated endpoint calls."""
+
+    mock_client.get = AsyncMock()
+    mock_client.post_multipart = AsyncMock()
+
+    async def get_document(
+        project_id: str, space_id: str, document_name: str, **kwargs: object
+    ) -> Response[object]:
+        params = kwargs["fields"].to_dict()
+        params.update(
+            {
+                "include": kwargs["include"],
+                "page[size]": kwargs["pagesize"],
+                "page[number]": kwargs["pagenumber"],
+            }
+        )
+        body = await mock_client.get(
+            f"/projects/{project_id}/spaces/{space_id}/documents/{document_name}/attachments",
+            params=params,
+        )
+        return _ok(DocumentAttachmentsListGetResponse.from_dict(body))
+
+    async def get_work_item(
+        project_id: str, work_item_id: str, **kwargs: object
+    ) -> Response[object]:
+        params = kwargs["fields"].to_dict()
+        params.update(
+            {
+                "include": kwargs["include"],
+                "page[size]": kwargs["pagesize"],
+                "page[number]": kwargs["pagenumber"],
+            }
+        )
+        body = await mock_client.get(
+            f"/projects/{project_id}/workitems/{work_item_id}/attachments",
+            params=params,
+        )
+        return _ok(WorkitemAttachmentsListGetResponse.from_dict(body))
+
+    async def post_document(
+        project_id: str, space_id: str, document_name: str, **kwargs: object
+    ) -> Response[object]:
+        request_body = kwargs["body"]
+        body = await mock_client.post_multipart(
+            f"/projects/{project_id}/spaces/{space_id}/documents/{document_name}/attachments",
+            data={"resource": json.dumps(request_body.resource.to_dict())},
+            files=_multipart_files(request_body),
+        )
+        return _ok(DocumentAttachmentsListPostResponse.from_dict(body))
+
+    async def post_work_item(
+        project_id: str, work_item_id: str, **kwargs: object
+    ) -> Response[object]:
+        request_body = kwargs["body"]
+        body = await mock_client.post_multipart(
+            f"/projects/{project_id}/workitems/{work_item_id}/attachments",
+            data={"resource": json.dumps(request_body.resource.to_dict())},
+            files=_multipart_files(request_body),
+        )
+        return _ok(WorkitemAttachmentsListPostResponse.from_dict(body))
+
+    async def post_test_record(
+        project_id: str,
+        test_run_id: str,
+        test_case_project_id: str,
+        test_case_id: str,
+        iteration: str,
+        **kwargs: object,
+    ) -> Response[object]:
+        request_body = kwargs["body"]
+        body = await mock_client.post_multipart(
+            f"/projects/{project_id}/testruns/{test_run_id}/testrecords/"
+            f"{test_case_project_id}/{test_case_id}/{iteration}/attachments",
+            data={"resource": json.dumps(request_body.resource.to_dict())},
+            files=_multipart_files(request_body),
+        )
+        return _ok(_TestrecordAttachmentsListPostResponse.from_dict(body))
+
+    with (
+        patch(_LIST_DOCUMENT_ENDPOINT, new=AsyncMock(side_effect=get_document)),
+        patch(_LIST_WORK_ITEM_ENDPOINT, new=AsyncMock(side_effect=get_work_item)),
+        patch(_POST_DOCUMENT_ENDPOINT, new=AsyncMock(side_effect=post_document)),
+        patch(_POST_WORK_ITEM_ENDPOINT, new=AsyncMock(side_effect=post_work_item)),
+        patch(_POST_TEST_RECORD_ENDPOINT, new=AsyncMock(side_effect=post_test_record)),
+    ):
+        yield
 
 
 class TestListDocumentAttachments:
@@ -97,7 +244,7 @@ class TestListDocumentAttachments:
         assert attachment.file_name == "screenshot.png"
         assert attachment.title == "screenshot"
         assert attachment.length == 2048
-        assert attachment.updated == "2026-05-12T14:27:38Z"
+        assert attachment.updated == "2026-05-12T14:27:38+00:00"
         assert attachment.author_name == "Alice A"
 
     async def test_missing_relationships_default_to_empty(
@@ -171,56 +318,52 @@ class TestListDocumentAttachments:
     async def test_passes_pagination_and_fieldset_params(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        mock_client.get.return_value = {"data": []}
-
-        await list_document_attachments(
-            mock_ctx,
-            project_id="proj1",
-            space_id="_default",
-            document_name="SRS",
-            page_size=25,
-            page_number=3,
+        endpoint = AsyncMock(
+            return_value=_ok(DocumentAttachmentsListGetResponse.from_dict({"data": []}))
         )
 
-        calls = mock_client.get.call_args_list
-        assert len(calls) == 1
-        assert calls[0][0][0] == (
-            "/projects/proj1/spaces/_default/documents/SRS/attachments"
-        )
-        params = calls[0][1]["params"]
+        with patch(_LIST_DOCUMENT_ENDPOINT, new=endpoint):
+            await list_document_attachments(
+                mock_ctx,
+                project_id="proj1",
+                space_id="_default",
+                document_name="SRS",
+                page_size=25,
+                page_number=3,
+            )
+
+        assert endpoint.call_args.args == ("proj1", "_default", "SRS")
+        params = endpoint.call_args.kwargs["fields"].to_dict()
         assert set(params.keys()) == {
             "fields[document_attachments]",
-            "include",
             "fields[users]",
-            "page[size]",
-            "page[number]",
         }
         assert params["fields[document_attachments]"] == (
             "id,fileName,title,updated,length,author"
         )
-        assert params["include"] == "author"
         assert params["fields[users]"] == "name"
-        assert params["page[size]"] == 25
-        assert params["page[number]"] == 3
+        assert endpoint.call_args.kwargs["include"] == "author"
+        assert endpoint.call_args.kwargs["pagesize"] == 25
+        assert endpoint.call_args.kwargs["pagenumber"] == 3
 
     async def test_url_encodes_space_and_document_name(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        mock_client.get.return_value = {"data": []}
-
-        await list_document_attachments(
-            mock_ctx,
-            project_id="proj1",
-            space_id="My Space",
-            document_name="A/B Doc",
-            page_size=100,
-            page_number=1,
+        endpoint = AsyncMock(
+            return_value=_ok(DocumentAttachmentsListGetResponse.from_dict({"data": []}))
         )
 
-        path = mock_client.get.call_args_list[0][0][0]
-        assert path == (
-            "/projects/proj1/spaces/My%20Space/documents/A%2FB%20Doc/attachments"
-        )
+        with patch(_LIST_DOCUMENT_ENDPOINT, new=endpoint):
+            await list_document_attachments(
+                mock_ctx,
+                project_id="proj1",
+                space_id="My Space",
+                document_name="A/B Doc",
+                page_size=100,
+                page_number=1,
+            )
+
+        assert endpoint.call_args.args == ("proj1", "My%20Space", "A%2FB%20Doc")
 
     async def test_not_found_raises_value_error(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
@@ -731,7 +874,7 @@ class TestListWorkItemAttachments:
         assert attachment.file_name == "file-0.png"
         assert attachment.title == "file-0"
         assert attachment.length == 1024
-        assert attachment.updated == "2026-07-19T14:27:38Z"
+        assert attachment.updated == "2026-07-19T14:27:38+00:00"
         assert attachment.author_name == "Alice A"
         assert all(item.author_name == "Alice A" for item in result.items)
 
@@ -792,50 +935,50 @@ class TestListWorkItemAttachments:
     async def test_passes_pagination_and_fieldset_params(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        mock_client.get.return_value = {"data": []}
-
-        await list_work_item_attachments(
-            mock_ctx,
-            project_id="proj1",
-            work_item_id="MCPT-556",
-            page_size=25,
-            page_number=3,
+        endpoint = AsyncMock(
+            return_value=_ok(WorkitemAttachmentsListGetResponse.from_dict({"data": []}))
         )
 
-        calls = mock_client.get.call_args_list
-        assert len(calls) == 1
-        assert calls[0][0][0] == "/projects/proj1/workitems/MCPT-556/attachments"
-        params = calls[0][1]["params"]
+        with patch(_LIST_WORK_ITEM_ENDPOINT, new=endpoint):
+            await list_work_item_attachments(
+                mock_ctx,
+                project_id="proj1",
+                work_item_id="MCPT-556",
+                page_size=25,
+                page_number=3,
+            )
+
+        assert endpoint.call_args.args == ("proj1", "MCPT-556")
+        params = endpoint.call_args.kwargs["fields"].to_dict()
         assert set(params.keys()) == {
             "fields[workitem_attachments]",
-            "include",
             "fields[users]",
-            "page[size]",
-            "page[number]",
         }
         assert params["fields[workitem_attachments]"] == (
             "id,fileName,title,updated,length,author"
         )
-        assert params["include"] == "author"
         assert params["fields[users]"] == "name"
-        assert params["page[size]"] == 25
-        assert params["page[number]"] == 3
+        assert endpoint.call_args.kwargs["include"] == "author"
+        assert endpoint.call_args.kwargs["pagesize"] == 25
+        assert endpoint.call_args.kwargs["pagenumber"] == 3
 
     async def test_url_encodes_project_and_work_item_id(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        mock_client.get.return_value = {"data": []}
-
-        await list_work_item_attachments(
-            mock_ctx,
-            project_id="My Proj",
-            work_item_id="MCPT/556",
-            page_size=100,
-            page_number=1,
+        endpoint = AsyncMock(
+            return_value=_ok(WorkitemAttachmentsListGetResponse.from_dict({"data": []}))
         )
 
-        path = mock_client.get.call_args_list[0][0][0]
-        assert path == "/projects/My%20Proj/workitems/MCPT%2F556/attachments"
+        with patch(_LIST_WORK_ITEM_ENDPOINT, new=endpoint):
+            await list_work_item_attachments(
+                mock_ctx,
+                project_id="My Proj",
+                work_item_id="MCPT/556",
+                page_size=100,
+                page_number=1,
+            )
+
+        assert endpoint.call_args.args == ("My%20Proj", "MCPT%2F556")
 
     async def test_not_found_raises_value_error(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
@@ -1590,38 +1733,50 @@ class TestCreateDocumentAttachmentsHappyPath:
         second = tmp_path / "b.png"
         first.write_bytes(b"aaa")
         second.write_bytes(b"bbbb")
-        mock_client.post_multipart = AsyncMock(
-            return_value={
-                "data": [
-                    {"type": "document_attachments", "id": "P/S/D/a.png"},
-                    {"type": "document_attachments", "id": "P/S/D/b.png"},
-                ]
-            }
+        endpoint = AsyncMock(
+            return_value=_ok(
+                DocumentAttachmentsListPostResponse.from_dict(
+                    {
+                        "data": [
+                            {"type": "document_attachments", "id": "P/S/D/a.png"},
+                            {"type": "document_attachments", "id": "P/S/D/b.png"},
+                        ]
+                    }
+                )
+            )
         )
 
-        await create_document_attachments(
-            mock_ctx,
-            project_id="P",
-            space_id="S",
-            document_name="D",
-            attachments=[
-                DocumentAttachmentSpec(file_path=str(first)),
-                DocumentAttachmentSpec(file_path=str(second)),
-            ],
-            dry_run=False,
-        )
+        with patch(_POST_DOCUMENT_ENDPOINT, new=endpoint):
+            await create_document_attachments(
+                mock_ctx,
+                project_id="P",
+                space_id="S",
+                document_name="D",
+                attachments=[
+                    DocumentAttachmentSpec(file_path=str(first)),
+                    DocumentAttachmentSpec(file_path=str(second)),
+                ],
+                dry_run=False,
+            )
 
-        call = mock_client.post_multipart.call_args
-        assert call[0][0] == "/projects/P/spaces/S/documents/D/attachments"
-        resource = json.loads(call.kwargs["data"]["resource"])
-        assert [item["attributes"]["fileName"] for item in resource["data"]] == [
-            "a.png",
-            "b.png",
+        assert endpoint.call_args.args == ("P", "S", "D")
+        body = endpoint.call_args.kwargs["body"]
+        expected = {
+            "data": [
+                {"type": "document_attachments", "attributes": {"fileName": "a.png"}},
+                {"type": "document_attachments", "attributes": {"fileName": "b.png"}},
+            ]
+        }
+        assert (
+            body.resource.to_dict()
+            == DocumentAttachmentsListPostRequest.from_dict(expected).to_dict()
+        )
+        assert [file.file_name for file in body.files] == ["a.png", "b.png"]
+        assert [file.mime_type for file in body.files] == [
+            "application/octet-stream",
+            "application/octet-stream",
         ]
-        assert call.kwargs["files"] == [
-            ("files", ("a.png", b"aaa", "application/octet-stream")),
-            ("files", ("b.png", b"bbbb", "application/octet-stream")),
-        ]
+        assert [file.payload.read() for file in body.files] == [b"aaa", b"bbbb"]
 
     async def test_no_attachment_ids_raises_runtime_error(
         self, mock_ctx: MagicMock, mock_client: AsyncMock, tmp_path: Path
@@ -2095,38 +2250,49 @@ class TestCreateWorkItemAttachmentsHappyPath:
         second = tmp_path / "b.txt"
         first.write_bytes(b"aaa")
         second.write_bytes(b"bbbb")
-        mock_client.post_multipart = AsyncMock(
-            return_value={
-                "data": [
-                    {"type": "workitem_attachments", "id": "PROJ/WI-1/1-a.txt"},
-                    {"type": "workitem_attachments", "id": "PROJ/WI-1/2-b.txt"},
-                ]
-            }
+        endpoint = AsyncMock(
+            return_value=_ok(
+                WorkitemAttachmentsListPostResponse.from_dict(
+                    {
+                        "data": [
+                            {"type": "workitem_attachments", "id": "PROJ/WI-1/1-a.txt"},
+                            {"type": "workitem_attachments", "id": "PROJ/WI-1/2-b.txt"},
+                        ]
+                    }
+                )
+            )
         )
 
-        await create_work_item_attachments(
-            mock_ctx,
-            project_id="PROJ",
-            work_item_id="WI-1",
-            attachments=[
-                WorkItemAttachmentSpec(file_path=str(first)),
-                WorkItemAttachmentSpec(file_path=str(second)),
-            ],
-            dry_run=False,
-        )
+        with patch(_POST_WORK_ITEM_ENDPOINT, new=endpoint):
+            await create_work_item_attachments(
+                mock_ctx,
+                project_id="PROJ",
+                work_item_id="WI-1",
+                attachments=[
+                    WorkItemAttachmentSpec(file_path=str(first)),
+                    WorkItemAttachmentSpec(file_path=str(second)),
+                ],
+                dry_run=False,
+            )
 
-        call = mock_client.post_multipart.call_args
-        assert call[0][0] == "/projects/PROJ/workitems/WI-1/attachments"
-        resource = json.loads(call.kwargs["data"]["resource"])
-        assert [item["attributes"]["fileName"] for item in resource["data"]] == [
-            "a.txt",
-            "b.txt",
+        assert endpoint.call_args.args == ("PROJ", "WI-1")
+        body = endpoint.call_args.kwargs["body"]
+        expected = {
+            "data": [
+                {"type": "workitem_attachments", "attributes": {"fileName": "a.txt"}},
+                {"type": "workitem_attachments", "attributes": {"fileName": "b.txt"}},
+            ]
+        }
+        assert (
+            body.resource.to_dict()
+            == WorkitemAttachmentsListPostRequest.from_dict(expected).to_dict()
+        )
+        assert [file.file_name for file in body.files] == ["a.txt", "b.txt"]
+        assert [file.mime_type for file in body.files] == [
+            "application/octet-stream",
+            "application/octet-stream",
         ]
-        assert resource["data"][0]["type"] == "workitem_attachments"
-        assert call.kwargs["files"] == [
-            ("files", ("a.txt", b"aaa", "application/octet-stream")),
-            ("files", ("b.txt", b"bbbb", "application/octet-stream")),
-        ]
+        assert [file.payload.read() for file in body.files] == [b"aaa", b"bbbb"]
 
     async def test_no_attachment_ids_raises_runtime_error(
         self, mock_ctx: MagicMock, mock_client: AsyncMock, tmp_path: Path
@@ -2613,37 +2779,48 @@ class TestCreateTestRecordAttachmentsHappyPath:
     ) -> None:
         file_path = tmp_path / "report.txt"
         file_path.write_bytes(b"data")
-        mock_client.post_multipart = AsyncMock(
-            return_value={
-                "data": [
+        endpoint = AsyncMock(
+            return_value=_ok(
+                _TestrecordAttachmentsListPostResponse.from_dict(
                     {
-                        "type": "testrecord_attachments",
-                        "id": "P/TR-1/P/TC-1/3/TC-1_report.txt",
+                        "data": [
+                            {
+                                "type": "testrecord_attachments",
+                                "id": "P/TR-1/P/TC-1/3/TC-1_report.txt",
+                            }
+                        ]
                     }
-                ]
-            }
+                )
+            )
         )
 
-        await create_test_record_attachments(
-            mock_ctx,
-            project_id="P",
-            test_run_id="TR-1",
-            test_case_id="P/TC-1",
-            iteration=3,
-            attachments=[TestRecordAttachmentSpec(file_path=str(file_path))],
-            dry_run=False,
-        )
+        with patch(_POST_TEST_RECORD_ENDPOINT, new=endpoint):
+            await create_test_record_attachments(
+                mock_ctx,
+                project_id="P",
+                test_run_id="TR-1",
+                test_case_id="P/TC-1",
+                iteration=3,
+                attachments=[TestRecordAttachmentSpec(file_path=str(file_path))],
+                dry_run=False,
+            )
 
-        call = mock_client.post_multipart.call_args
-        assert (
-            call[0][0] == "/projects/P/testruns/TR-1/testrecords/P/TC-1/3/attachments"
-        )
-        resource = json.loads(call.kwargs["data"]["resource"])
-        assert resource["data"][0]["type"] == "testrecord_attachments"
-        assert resource["data"][0]["attributes"]["fileName"] == "report.txt"
-        assert call.kwargs["files"] == [
-            ("files", ("report.txt", b"data", "application/octet-stream"))
-        ]
+        assert endpoint.call_args.args == ("P", "TR-1", "P", "TC-1", "3")
+        body = endpoint.call_args.kwargs["body"]
+        expected = {
+            "data": [
+                {
+                    "type": "testrecord_attachments",
+                    "attributes": {"fileName": "report.txt"},
+                }
+            ]
+        }
+        expected_resource = _TestrecordAttachmentsListPostRequest.from_dict(expected)
+        assert body.resource.to_dict() == expected_resource.to_dict()
+        assert len(body.files) == 1
+        assert body.files[0].file_name == "report.txt"
+        assert body.files[0].mime_type == "application/octet-stream"
+        assert body.files[0].payload.read() == b"data"
 
     async def test_no_attachment_ids_raises_runtime_error(
         self, mock_ctx: MagicMock, mock_client: AsyncMock, tmp_path: Path

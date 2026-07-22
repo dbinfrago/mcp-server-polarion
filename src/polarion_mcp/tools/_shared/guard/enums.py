@@ -10,6 +10,17 @@ from __future__ import annotations
 import logging
 from collections.abc import Iterable
 
+from polarion_rest_api_client.open_api_client.api.documents import (
+    get_available_enum_options_for_document_type,
+)
+from polarion_rest_api_client.open_api_client.api.enumerations import (
+    get_project_enumeration,
+)
+from polarion_rest_api_client.open_api_client.api.work_items import (
+    get_available_enum_options_for_work_item_type,
+)
+from polarion_rest_api_client.open_api_client.models import SparseFields
+
 from polarion_mcp.core.client import PolarionClient
 from polarion_mcp.core.exceptions import PolarionNotFoundError
 from polarion_mcp.tools._shared.cache import (
@@ -36,6 +47,13 @@ _ENUM_DISCOVERY_TOOL: dict[Resource, str] = {
     "documents": "list_document_enum_options",
 }
 
+# Per-resource typed endpoint for the "available enum options for a type"
+# lookup; both share the (project_id, field_id, *, type_, pagesize) shape.
+_ENUM_OPTIONS_ENDPOINT = {
+    "workitems": get_available_enum_options_for_work_item_type,
+    "documents": get_available_enum_options_for_document_type,
+}
+
 
 async def fetch_enum_option_ids(
     client: PolarionClient,
@@ -51,19 +69,20 @@ async def fetch_enum_option_ids(
     if cached is not None:
         return cached
 
-    path = (
-        f"/projects/{encode_path_segment(project_id)}"
-        f"/{resource}/fields/{encode_path_segment(field_id)}"
-        "/actions/getAvailableOptions"
-    )
-    params: dict[str, str | int] = {
-        "type": type_id,
-        "page[size]": GUARD_PAGE_SIZE,
-        "page[number]": 1,
-    }
+    endpoint = _ENUM_OPTIONS_ENDPOINT[resource]
     try:
         response = await guarded_get(
-            client, path, params, what=f"{field_id} options", project_id=project_id
+            client,
+            lambda: endpoint.asyncio_detailed(
+                encode_path_segment(project_id),
+                encode_path_segment(field_id),
+                client=client.api,
+                type_=type_id,
+                pagesize=GUARD_PAGE_SIZE,
+                pagenumber=1,
+            ),
+            what=f"{field_id} options",
+            project_id=project_id,
         )
     except PolarionNotFoundError:
         # 404 = non-enum field or endpoint absent; cache empty set (long TTL —
@@ -138,16 +157,17 @@ async def fetch_project_enum_option_ids(
     if cached is not None:
         return cached
 
-    path = (
-        f"/projects/{encode_path_segment(project_id)}"
-        f"/enumerations/{encode_path_segment(context)}"
-        f"/{encode_path_segment(enum_name)}/~"
-    )
     try:
         response = await guarded_get(
             client,
-            path,
-            {"fields[enumerations]": "@all"},
+            lambda: get_project_enumeration.asyncio_detailed(
+                encode_path_segment(project_id),
+                encode_path_segment(context),
+                encode_path_segment(enum_name),
+                "~",
+                client=client.api,
+                fields=SparseFields.from_dict({"fields[enumerations]": "@all"}),
+            ),
             what=f"{enum_name} options",
             project_id=project_id,
         )

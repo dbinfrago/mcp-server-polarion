@@ -7,11 +7,12 @@ update-time id-set verify, live id fetch.
 
 from __future__ import annotations
 
+from http import HTTPStatus
 from unittest.mock import AsyncMock
 
 import pytest
+from polarion_rest_api_client.open_api_client.types import Response
 
-from polarion_mcp.core.exceptions import PolarionAuthError, PolarionError
 from polarion_mcp.tools._shared.guard._attachment_refs import (
     _append_ref,
     check_refs_against_ids,
@@ -22,6 +23,31 @@ from polarion_mcp.tools._shared.guard._attachment_refs import (
 )
 from polarion_mcp.tools._shared.guard._http import GUARD_PAGE_SIZE
 from tests.polarion_mcp.tools._shared.guard._builders import attachments_response
+
+
+class _Model:
+    """Minimal typed-response stand-in exposing ``to_dict()``."""
+
+    def __init__(self, body: dict[str, object]) -> None:
+        self._body = body
+
+    def to_dict(self) -> dict[str, object]:
+        return self._body
+
+
+def _ok(body: dict[str, object]) -> Response[_Model]:
+    return Response(
+        status_code=HTTPStatus.OK, content=b"", headers={}, parsed=_Model(body)
+    )
+
+
+def _error(status: HTTPStatus, detail: str) -> Response[_Model]:
+    return Response(
+        status_code=status,
+        content=f'{{"errors":[{{"detail":"{detail}"}}]}}'.encode(),
+        headers={},
+        parsed=None,
+    )
 
 
 class TestExtractSchemeRefs:
@@ -184,77 +210,86 @@ class TestCheckRefsAgainstIds:
 
 class TestFetchAttachmentIds:
     async def test_ids_collected_across_pages(self, mock_client: AsyncMock) -> None:
-        mock_client.get.side_effect = [
-            attachments_response(
-                [f"{n}-x.png" for n in range(GUARD_PAGE_SIZE)], meta=False
-            ),
-            attachments_response(["last-y.png"], meta=False),
-        ]
-
-        ids = await fetch_attachment_ids(
-            mock_client, "/p", "document_attachments", what="w", project_id="P"
+        fetch = AsyncMock(
+            side_effect=[
+                _ok(
+                    attachments_response(
+                        [f"{n}-x.png" for n in range(GUARD_PAGE_SIZE)], meta=False
+                    )
+                ),
+                _ok(attachments_response(["last-y.png"], meta=False)),
+            ]
         )
+
+        ids = await fetch_attachment_ids(mock_client, fetch, what="w", project_id="P")
 
         assert len(ids) == GUARD_PAGE_SIZE + 1
         assert "last-y.png" in ids
+        assert fetch.call_args_list[0].args == (1,)
+        assert fetch.call_args_list[1].args == (2,)
 
     async def test_uses_basic_fieldset_param(self, mock_client: AsyncMock) -> None:
-        mock_client.get.return_value = attachments_response([], meta=False)
+        fetch = AsyncMock(return_value=_ok(attachments_response([], meta=False)))
 
-        await fetch_attachment_ids(
-            mock_client, "/p", "document_attachments", what="w", project_id="P"
-        )
+        await fetch_attachment_ids(mock_client, fetch, what="w", project_id="P")
 
-        params = mock_client.get.call_args.kwargs["params"]
-        assert params["fields[document_attachments]"] == "@basic"
+        fetch.assert_awaited_once_with(1)
 
     async def test_auth_error_becomes_permission_error(
         self, mock_client: AsyncMock
     ) -> None:
-        mock_client.get.side_effect = PolarionAuthError("forbidden", status_code=403)
+        fetch = AsyncMock(return_value=_error(HTTPStatus.FORBIDDEN, "forbidden"))
 
         with pytest.raises(PermissionError, match="POLARION_PAT"):
-            await fetch_attachment_ids(
-                mock_client, "/p", "document_attachments", what="w", project_id="P"
-            )
+            await fetch_attachment_ids(mock_client, fetch, what="w", project_id="P")
 
     async def test_generic_error_becomes_runtime_error(
         self, mock_client: AsyncMock
     ) -> None:
-        mock_client.get.side_effect = PolarionError("backend down", status_code=502)
+        fetch = AsyncMock(return_value=_error(HTTPStatus.BAD_GATEWAY, "backend down"))
 
         with pytest.raises(RuntimeError, match="backend down"):
-            await fetch_attachment_ids(
-                mock_client, "/p", "workitem_attachments", what="w", project_id="P"
-            )
+            await fetch_attachment_ids(mock_client, fetch, what="w", project_id="P")
 
     async def test_attributes_less_entries_skipped(
         self, mock_client: AsyncMock
     ) -> None:
-        mock_client.get.return_value = {
-            "data": [
-                {"type": "attachments", "id": "no-attrs"},
-                {"type": "attachments", "id": "y", "attributes": {"id": "y-real.png"}},
-            ]
-        }
-
-        ids = await fetch_attachment_ids(
-            mock_client, "/p", "document_attachments", what="w", project_id="P"
+        fetch = AsyncMock(
+            return_value=_ok(
+                {
+                    "data": [
+                        {"type": "attachments", "id": "no-attrs"},
+                        {
+                            "type": "attachments",
+                            "id": "y",
+                            "attributes": {"id": "y-real.png"},
+                        },
+                    ]
+                }
+            )
         )
+
+        ids = await fetch_attachment_ids(mock_client, fetch, what="w", project_id="P")
 
         assert ids == frozenset({"y-real.png"})
 
     async def test_non_dict_entries_skipped(self, mock_client: AsyncMock) -> None:
-        mock_client.get.return_value = {
-            "data": [
-                "not-a-dict",
-                {"type": "attachments", "id": "y", "attributes": {"id": "y-real.png"}},
-            ]
-        }
-
-        ids = await fetch_attachment_ids(
-            mock_client, "/p", "document_attachments", what="w", project_id="P"
+        fetch = AsyncMock(
+            return_value=_ok(
+                {
+                    "data": [
+                        "not-a-dict",
+                        {
+                            "type": "attachments",
+                            "id": "y",
+                            "attributes": {"id": "y-real.png"},
+                        },
+                    ]
+                }
+            )
         )
+
+        ids = await fetch_attachment_ids(mock_client, fetch, what="w", project_id="P")
 
         assert ids == frozenset({"y-real.png"})
 
@@ -263,40 +298,42 @@ class TestGuardAttachmentRefsMany:
     async def test_refs_across_htmls_collapse_to_one_get(
         self, mock_client: AsyncMock
     ) -> None:
-        mock_client.get.return_value = attachments_response(
-            ["1-x.png", "2-y.png"], meta=False
+        fetch = AsyncMock(
+            return_value=_ok(attachments_response(["1-x.png", "2-y.png"], meta=False))
         )
 
         await guard_attachment_refs_many(
             mock_client,
             ['<img src="attachment:1-x.png"/>', '<img src="attachment:2-y.png"/>'],
-            path="/p",
-            resource_type="document_attachments",
+            fetch=fetch,
             expected_scheme="attachment",
             list_tool="list_document_attachments",
             what="Document 'S/D'",
             project_id="P",
         )
 
-        mock_client.get.assert_awaited_once()
+        fetch.assert_awaited_once_with(1)
 
     async def test_no_refs_in_any_html_skips_get(self, mock_client: AsyncMock) -> None:
+        fetch = AsyncMock(return_value=_ok(attachments_response([], meta=False)))
+
         await guard_attachment_refs_many(
             mock_client,
             ["<p>hello</p>", ""],
-            path="/p",
-            resource_type="document_attachments",
+            fetch=fetch,
             expected_scheme="attachment",
             list_tool="list_document_attachments",
             what="Document 'S/D'",
             project_id="P",
         )
 
-        mock_client.get.assert_not_awaited()
+        fetch.assert_not_called()
 
     async def test_wrong_scheme_in_any_html_rejects_before_get(
         self, mock_client: AsyncMock
     ) -> None:
+        fetch = AsyncMock(return_value=_ok(attachments_response([], meta=False)))
+
         with pytest.raises(ValueError, match="workitemimg"):
             await guard_attachment_refs_many(
                 mock_client,
@@ -304,20 +341,21 @@ class TestGuardAttachmentRefsMany:
                     '<img src="attachment:1-x.png"/>',
                     '<img src="workitemimg:2-y.png"/>',
                 ],
-                path="/p",
-                resource_type="document_attachments",
+                fetch=fetch,
                 expected_scheme="attachment",
                 list_tool="list_document_attachments",
                 what="Document 'S/D'",
                 project_id="P",
             )
 
-        mock_client.get.assert_not_awaited()
+        fetch.assert_not_called()
 
     async def test_dangling_tokens_unioned_across_htmls_named_in_error(
         self, mock_client: AsyncMock
     ) -> None:
-        mock_client.get.return_value = attachments_response(["1-real.png"], meta=False)
+        fetch = AsyncMock(
+            return_value=_ok(attachments_response(["1-real.png"], meta=False))
+        )
 
         with pytest.raises(ValueError) as exc:
             await guard_attachment_refs_many(
@@ -326,8 +364,7 @@ class TestGuardAttachmentRefsMany:
                     '<img src="attachment:1-ghost.png"/>',
                     '<img src="attachment:2-ghost.png"/>',
                 ],
-                path="/p",
-                resource_type="document_attachments",
+                fetch=fetch,
                 expected_scheme="attachment",
                 list_tool="list_document_attachments",
                 what="Document 'S/D'",
@@ -341,15 +378,14 @@ class TestGuardAttachmentRefsMany:
     async def test_valid_refs_spread_across_htmls_pass(
         self, mock_client: AsyncMock
     ) -> None:
-        mock_client.get.return_value = attachments_response(
-            ["1-x.png", "2-y.png"], meta=False
+        fetch = AsyncMock(
+            return_value=_ok(attachments_response(["1-x.png", "2-y.png"], meta=False))
         )
 
         await guard_attachment_refs_many(
             mock_client,
             ['<img src="attachment:1-x.png"/>', '<img src="attachment:2-y.png"/>'],
-            path="/p",
-            resource_type="document_attachments",
+            fetch=fetch,
             expected_scheme="attachment",
             list_tool="list_document_attachments",
             what="Document 'S/D'",
