@@ -9,11 +9,17 @@ from __future__ import annotations
 
 import inspect
 from collections.abc import Mapping
+from datetime import UTC, datetime
 from http import HTTPStatus
 from typing import Annotated, get_type_hints
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from polarion_rest_api_client import data_models as dm
+from polarion_rest_api_client.errors import (
+    PolarionApiException,
+    PolarionApiUnexpectedException,
+)
 from polarion_rest_api_client.open_api_client.models import (
     EnumerationsSingleGetResponse,
 )
@@ -32,7 +38,7 @@ from polarion_rest_api_client.open_api_client.models import (
 from polarion_rest_api_client.open_api_client.models import (
     TestrunsSingleGetResponse as _TestrunsSingleGetResponse,
 )
-from polarion_rest_api_client.open_api_client.types import UNSET, Response
+from polarion_rest_api_client.open_api_client.types import Response
 from pydantic import TypeAdapter, ValidationError
 
 from polarion_mcp.models import (
@@ -41,7 +47,6 @@ from polarion_mcp.models import (
     TestRunDetail,
     TestRunUpdateSpec,
 )
-from polarion_mcp.tools._shared.fields import TEST_RUN_DETAIL_FIELDS
 from polarion_mcp.tools.test_runs import (
     _build_create_test_runs_payload,
     _build_update_test_runs_payload,
@@ -52,8 +57,6 @@ from polarion_mcp.tools.test_runs import (
 )
 from tests.polarion_mcp.tools._shared.guard._builders import project_enum_response
 
-_LIST_ENDPOINT = "polarion_mcp.tools.test_runs.get_test_runs.asyncio_detailed"
-_GET_ENDPOINT = "polarion_mcp.tools.test_runs.get_test_run_endpoint.asyncio_detailed"
 _POST_ENDPOINT = "polarion_mcp.tools.test_runs.post_test_runs.asyncio_detailed"
 _PATCH_ENDPOINT = "polarion_mcp.tools.test_runs.patch_test_runs.asyncio_detailed"
 _GUARD_GET_ENDPOINT = (
@@ -132,60 +135,63 @@ def _template_response(run_id: str) -> dict[str, object]:
 class TestListTestRuns:
     """``list_test_runs`` tool."""
 
+    @staticmethod
+    def _wire(
+        mock_client: AsyncMock,
+        result: tuple[list[dm.TestRun], bool] | BaseException,
+    ) -> AsyncMock:
+        endpoint = AsyncMock()
+        if isinstance(result, BaseException):
+            endpoint.side_effect = result
+        else:
+            endpoint.return_value = result
+        project = MagicMock()
+        project.test_runs.async_get_multi = endpoint
+        mock_client.project = MagicMock(return_value=project)
+        return endpoint
+
     async def test_returns_test_runs(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        body = {
-            "data": [
-                {
-                    "type": "testruns",
-                    "id": "proj1/TR-001",
-                    "attributes": {
-                        "title": "Sprint 1 Regression",
-                        "type": "manual",
-                        "status": "open",
-                        "finishedOn": "2026-05-02T11:00:00Z",
-                        "updated": "2026-05-01T09:00:00Z",
-                        "isTemplate": False,
-                        "groupId": "Release-2.5",
-                    },
-                    "relationships": {
-                        "author": {"data": {"type": "users", "id": "proj1/devemberx"}},
-                        "template": {
-                            "data": {"type": "testruns", "id": "proj1/TR-tmpl"}
+        self._wire(
+            mock_client,
+            (
+                [
+                    dm.TestRun(
+                        "TR-001",
+                        "manual",
+                        "open",
+                        title="Sprint 1 Regression",
+                        finished_on=datetime(2026, 5, 2, 11, tzinfo=UTC),
+                        group_id="Release-2.5",
+                        is_template=False,
+                        additional_attributes={
+                            "updated": "2026-05-01T09:00:00+00:00",
+                            "author": "proj1/devemberx",
+                            "author_name": "Devember X",
+                            "template": "proj1/TR-tmpl",
                         },
-                    },
-                },
-                {
-                    "type": "testruns",
-                    "id": "proj1/TR-002",
-                    "attributes": {
-                        "title": "Smoke Template",
-                        "type": "automated",
-                        "status": "finished",
-                        "isTemplate": True,
-                    },
-                },
-            ],
-            "included": [
-                {
-                    "type": "users",
-                    "id": "proj1/devemberx",
-                    "attributes": {"name": "Devember X"},
-                }
-            ],
-            "meta": {"totalCount": 2},
-        }
+                    ),
+                    dm.TestRun(
+                        "TR-002",
+                        "automated",
+                        "finished",
+                        title="Smoke Template",
+                        is_template=True,
+                    ),
+                ],
+                False,
+            ),
+        )
 
-        with patch(_LIST_ENDPOINT, new=AsyncMock(return_value=_list_ok(body))):
-            result = await list_test_runs(
-                mock_ctx,
-                project_id="proj1",
-                query=None,
-                templates=False,
-                page_size=100,
-                page_number=1,
-            )
+        result = await list_test_runs(
+            mock_ctx,
+            project_id="proj1",
+            query=None,
+            templates=False,
+            page_size=100,
+            page_number=1,
+        )
 
         assert isinstance(result, PaginatedResult)
         assert len(result.items) == 2
@@ -216,32 +222,30 @@ class TestListTestRuns:
     async def test_missing_author_yields_empty_name(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        body = {
-            "data": [
-                {
-                    "id": "proj1/TR-003",
-                    "attributes": {
-                        "title": "No Author",
-                        "type": "manual",
-                        "status": "open",
-                    },
-                    "relationships": {
-                        "author": {"data": {"type": "users", "id": "proj1/ghost"}}
-                    },
-                }
-            ],
-            "meta": {"totalCount": 1},
-        }
+        self._wire(
+            mock_client,
+            (
+                [
+                    dm.TestRun(
+                        "TR-003",
+                        "manual",
+                        "open",
+                        title="No Author",
+                        additional_attributes={"author": "proj1/ghost"},
+                    )
+                ],
+                False,
+            ),
+        )
 
-        with patch(_LIST_ENDPOINT, new=AsyncMock(return_value=_list_ok(body))):
-            result = await list_test_runs(
-                mock_ctx,
-                project_id="proj1",
-                query=None,
-                templates=False,
-                page_size=100,
-                page_number=1,
-            )
+        result = await list_test_runs(
+            mock_ctx,
+            project_id="proj1",
+            query=None,
+            templates=False,
+            page_size=100,
+            page_number=1,
+        )
 
         # Unresolvable author id → name stay blank.
         assert result.items[0].author_name == ""
@@ -249,135 +253,110 @@ class TestListTestRuns:
     async def test_sparse_fieldset_and_includes_requested(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        endpoint = AsyncMock(
-            return_value=_list_ok({"data": [], "meta": {"totalCount": 0}})
+        endpoint = self._wire(mock_client, ([], False))
+
+        await list_test_runs(
+            mock_ctx,
+            project_id="proj1",
+            query=None,
+            templates=False,
+            page_size=100,
+            page_number=1,
         )
 
-        with patch(_LIST_ENDPOINT, new=endpoint):
-            await list_test_runs(
-                mock_ctx,
-                project_id="proj1",
-                query=None,
-                templates=False,
-                page_size=100,
-                page_number=1,
-            )
-
         args, kwargs = endpoint.call_args
-        assert args == ("proj1",)
-        params = kwargs["fields"].to_dict()
+        assert args == ("",)
+        params = kwargs["fields"]
         # groupId attr + template relationship kept under sparse fieldset.
-        assert "groupId" in params["fields[testruns]"]
-        assert "template" in params["fields[testruns]"]
+        assert "groupId" in params["testruns"]
+        assert "template" in params["testruns"]
         assert kwargs["include"] == "author"
-        assert params["fields[users]"] == "name"
+        assert params["users"] == "name"
 
     async def test_strips_project_prefix_from_id(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        body = {
-            "data": [
-                {
-                    "id": "myproject/TR-100",
-                    "attributes": {
-                        "title": "Run",
-                        "type": "manual",
-                        "status": "open",
-                    },
-                }
-            ],
-            "meta": {"totalCount": 1},
-        }
+        self._wire(
+            mock_client,
+            ([dm.TestRun("TR-100", "manual", "open", title="Run")], False),
+        )
 
-        with patch(_LIST_ENDPOINT, new=AsyncMock(return_value=_list_ok(body))):
-            result = await list_test_runs(
-                mock_ctx,
-                project_id="myproject",
-                query=None,
-                templates=False,
-                page_size=100,
-                page_number=1,
-            )
+        result = await list_test_runs(
+            mock_ctx,
+            project_id="myproject",
+            query=None,
+            templates=False,
+            page_size=100,
+            page_number=1,
+        )
 
         assert result.items[0].id == "TR-100"
 
     async def test_query_param_forwarded(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        endpoint = AsyncMock(
-            return_value=_list_ok({"data": [], "meta": {"totalCount": 0}})
+        endpoint = self._wire(mock_client, ([], False))
+
+        await list_test_runs(
+            mock_ctx,
+            project_id="proj1",
+            query='author.name:"Jane Doe"',
+            templates=False,
+            page_size=100,
+            page_number=1,
         )
 
-        with patch(_LIST_ENDPOINT, new=endpoint):
-            await list_test_runs(
-                mock_ctx,
-                project_id="proj1",
-                query='author.name:"Jane Doe"',
-                templates=False,
-                page_size=100,
-                page_number=1,
-            )
-
-        _, kwargs = endpoint.call_args
-        assert kwargs["query"] == 'author.name:"Jane Doe"'
+        args, _ = endpoint.call_args
+        assert args == ('author.name:"Jane Doe"',)
 
     async def test_query_none_omits_param(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        endpoint = AsyncMock(
-            return_value=_list_ok({"data": [], "meta": {"totalCount": 0}})
+        endpoint = self._wire(mock_client, ([], False))
+
+        await list_test_runs(
+            mock_ctx,
+            project_id="proj1",
+            query=None,
+            templates=False,
+            page_size=100,
+            page_number=1,
         )
 
-        with patch(_LIST_ENDPOINT, new=endpoint):
-            await list_test_runs(
-                mock_ctx,
-                project_id="proj1",
-                query=None,
-                templates=False,
-                page_size=100,
-                page_number=1,
-            )
-
-        _, kwargs = endpoint.call_args
-        assert kwargs["query"] is UNSET
+        args, _ = endpoint.call_args
+        assert args == ("",)
 
     async def test_has_value_query_passed_verbatim(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
         has_value_query = "HAS_VALUE:goal"
-        endpoint = AsyncMock(
-            return_value=_list_ok({"data": [], "meta": {"totalCount": 0}})
+        endpoint = self._wire(mock_client, ([], False))
+
+        await list_test_runs(
+            mock_ctx,
+            project_id="proj1",
+            query=has_value_query,
+            templates=False,
+            page_size=100,
+            page_number=1,
         )
 
-        with patch(_LIST_ENDPOINT, new=endpoint):
-            await list_test_runs(
-                mock_ctx,
-                project_id="proj1",
-                query=has_value_query,
-                templates=False,
-                page_size=100,
-                page_number=1,
-            )
-
-        _, kwargs = endpoint.call_args
-        assert kwargs["query"] == has_value_query
+        args, _ = endpoint.call_args
+        assert args == (has_value_query,)
 
     async def test_templates_true_adds_param(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        endpoint = AsyncMock(
-            return_value=_list_ok({"data": [], "meta": {"totalCount": 0}})
-        )
+        endpoint = self._wire(mock_client, ([], False))
 
-        with patch(_LIST_ENDPOINT, new=endpoint):
-            await list_test_runs(
-                mock_ctx,
-                project_id="proj1",
-                query=None,
-                templates=True,
-                page_size=100,
-                page_number=1,
-            )
+        await list_test_runs(
+            mock_ctx,
+            project_id="proj1",
+            query=None,
+            templates=True,
+            page_size=100,
+            page_number=1,
+        )
 
         _, kwargs = endpoint.call_args
         assert kwargs["templates"] is True
@@ -385,30 +364,26 @@ class TestListTestRuns:
     async def test_templates_false_omits_param(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        endpoint = AsyncMock(
-            return_value=_list_ok({"data": [], "meta": {"totalCount": 0}})
+        endpoint = self._wire(mock_client, ([], False))
+
+        await list_test_runs(
+            mock_ctx,
+            project_id="proj1",
+            query=None,
+            templates=False,
+            page_size=100,
+            page_number=1,
         )
 
-        with patch(_LIST_ENDPOINT, new=endpoint):
-            await list_test_runs(
-                mock_ctx,
-                project_id="proj1",
-                query=None,
-                templates=False,
-                page_size=100,
-                page_number=1,
-            )
-
         _, kwargs = endpoint.call_args
-        assert kwargs["templates"] is UNSET
+        assert kwargs["templates"] is False
 
     async def test_project_not_found_raises_value_error(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        endpoint = AsyncMock(return_value=_error(HTTPStatus.NOT_FOUND, "Not found"))
+        self._wire(mock_client, PolarionApiException(404, ("404", "Not found", "")))
 
         with (
-            patch(_LIST_ENDPOINT, new=endpoint),
             pytest.raises(ValueError, match="not found"),
         ):
             await list_test_runs(
@@ -423,9 +398,9 @@ class TestListTestRuns:
     async def test_auth_error_raises_permission_error(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        endpoint = AsyncMock(return_value=_error(HTTPStatus.UNAUTHORIZED, "auth"))
+        self._wire(mock_client, PolarionApiUnexpectedException(401, b"auth"))
 
-        with patch(_LIST_ENDPOINT, new=endpoint), pytest.raises(PermissionError):
+        with pytest.raises(PermissionError):
             await list_test_runs(
                 mock_ctx,
                 project_id="proj1",
@@ -438,12 +413,9 @@ class TestListTestRuns:
     async def test_other_error_raises_runtime_error(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        endpoint = AsyncMock(
-            return_value=_error(HTTPStatus.INTERNAL_SERVER_ERROR, "boom")
-        )
+        self._wire(mock_client, PolarionApiException(500, ("500", "boom", "")))
 
         with (
-            patch(_LIST_ENDPOINT, new=endpoint),
             pytest.raises(RuntimeError, match="boom"),
         ):
             await list_test_runs(
@@ -1226,18 +1198,59 @@ def _detail_response() -> dict[str, object]:
 class TestGetTestRun:
     """``get_test_run`` tool."""
 
+    @staticmethod
+    def _detail_run() -> dm.TestRun:
+        return dm.TestRun(
+            "TR-100",
+            "manual",
+            "open",
+            title="Regression 2.5",
+            finished_on=datetime(2026, 6, 19, 17, 30, tzinfo=UTC),
+            group_id="Release-2.5",
+            is_template=False,
+            query="type:testcase AND component:auth",
+            select_test_cases_by=dm.SelectTestCasesBy.DYNAMICQUERYRESULT,
+            use_report_from_template=False,
+            home_page_content=dm.TextContent(
+                "text/html", '<p id="polarion_1">Run <strong>notes</strong></p>'
+            ),
+            additional_attributes={
+                "created": "2026-06-01T08:00:00+00:00",
+                "updated": "2026-06-20T10:00:00+00:00",
+                "author": "proj1/bob",
+                "author_name": "Bob B",
+                "document": "proj1/Testing/Auth Plan",
+                "template": "proj1/TPL-1",
+                "myCustomField": "custom-value",
+            },
+        )
+
+    @staticmethod
+    def _wire(
+        mock_client: AsyncMock,
+        result: dm.TestRun | None | BaseException,
+    ) -> AsyncMock:
+        endpoint = AsyncMock()
+        if isinstance(result, BaseException):
+            endpoint.side_effect = result
+        else:
+            endpoint.return_value = result
+        project = MagicMock()
+        project.test_runs.async_get = endpoint
+        mock_client.project = MagicMock(return_value=project)
+        return endpoint
+
     async def test_returns_test_run_detail(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        endpoint = AsyncMock(return_value=_single_ok(_detail_response()))
+        self._wire(mock_client, self._detail_run())
 
-        with patch(_GET_ENDPOINT, new=endpoint):
-            result = await get_test_run(
-                mock_ctx,
-                project_id="proj1",
-                test_run_id="TR-100",
-                include_home_page_content_html=True,
-            )
+        result = await get_test_run(
+            mock_ctx,
+            project_id="proj1",
+            test_run_id="TR-100",
+            include_home_page_content_html=True,
+        )
 
         assert isinstance(result, TestRunDetail)
         assert result.id == "TR-100"
@@ -1267,36 +1280,35 @@ class TestGetTestRun:
     async def test_request_params(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        endpoint = AsyncMock(return_value=_single_ok(_detail_response()))
+        endpoint = self._wire(mock_client, self._detail_run())
 
-        with patch(_GET_ENDPOINT, new=endpoint):
-            await get_test_run(
-                mock_ctx,
-                project_id="proj1",
-                test_run_id="TR-100",
-                include_home_page_content_html=False,
-            )
+        await get_test_run(
+            mock_ctx,
+            project_id="proj1",
+            test_run_id="TR-100",
+            include_home_page_content_html=False,
+        )
 
         args, kwargs = endpoint.call_args
-        assert args == ("proj1", "TR-100")
-        fields = kwargs["fields"].to_dict()
-        assert fields["fields[testruns]"] == TEST_RUN_DETAIL_FIELDS
+        mock_client.project.assert_called_once_with("proj1")
+        assert args == ("TR-100",)
+        fields = kwargs["fields"]
+        assert fields["testruns"] == "@all"
         assert kwargs["include"] == "author"
-        assert fields["fields[users]"] == "name"
+        assert fields["users"] == "name"
 
     async def test_include_home_page_content_html_false_blanks_field(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
         """Flag off blank body — body still travel (``@all`` for customs)."""
-        endpoint = AsyncMock(return_value=_single_ok(_detail_response()))
+        self._wire(mock_client, self._detail_run())
 
-        with patch(_GET_ENDPOINT, new=endpoint):
-            result = await get_test_run(
-                mock_ctx,
-                project_id="proj1",
-                test_run_id="TR-100",
-                include_home_page_content_html=False,
-            )
+        result = await get_test_run(
+            mock_ctx,
+            project_id="proj1",
+            test_run_id="TR-100",
+            include_home_page_content_html=False,
+        )
 
         assert result.content_html == ""
         # Other metadata still populated.
@@ -1305,10 +1317,9 @@ class TestGetTestRun:
     async def test_not_found_raises_value_error(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        endpoint = AsyncMock(return_value=_error(HTTPStatus.NOT_FOUND, "Not found"))
+        self._wire(mock_client, PolarionApiException(404, ("404", "Not found", "")))
 
         with (
-            patch(_GET_ENDPOINT, new=endpoint),
             pytest.raises(ValueError, match="list_test_runs"),
         ):
             await get_test_run(
@@ -1321,9 +1332,9 @@ class TestGetTestRun:
     async def test_auth_error_raises_permission_error(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        endpoint = AsyncMock(return_value=_error(HTTPStatus.UNAUTHORIZED, "auth"))
+        self._wire(mock_client, PolarionApiUnexpectedException(401, b"auth"))
 
-        with patch(_GET_ENDPOINT, new=endpoint), pytest.raises(PermissionError):
+        with pytest.raises(PermissionError):
             await get_test_run(
                 mock_ctx,
                 project_id="proj1",
@@ -1334,12 +1345,9 @@ class TestGetTestRun:
     async def test_other_error_raises_runtime_error(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        endpoint = AsyncMock(
-            return_value=_error(HTTPStatus.INTERNAL_SERVER_ERROR, "boom")
-        )
+        self._wire(mock_client, PolarionApiException(500, ("500", "boom", "")))
 
         with (
-            patch(_GET_ENDPOINT, new=endpoint),
             pytest.raises(RuntimeError, match="boom"),
         ):
             await get_test_run(
@@ -1349,17 +1357,15 @@ class TestGetTestRun:
                 include_home_page_content_html=False,
             )
 
-    async def test_non_dict_data_falls_back_to_arg_id(
+    async def test_none_result_raises_value_error(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        endpoint = AsyncMock(return_value=_single_ok({"data": []}))
+        self._wire(mock_client, None)
 
-        with patch(_GET_ENDPOINT, new=endpoint):
-            result = await get_test_run(
+        with pytest.raises(ValueError, match="list_test_runs"):
+            await get_test_run(
                 mock_ctx,
                 project_id="proj1",
                 test_run_id="TR-100",
                 include_home_page_content_html=False,
             )
-
-        assert result.id == "TR-100"

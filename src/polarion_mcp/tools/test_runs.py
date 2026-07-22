@@ -5,25 +5,22 @@
 
 from __future__ import annotations
 
-from typing import cast
+from datetime import datetime
+from typing import Final, cast
 
 from fastmcp import Context
+from polarion_rest_api_client import data_models as dm
 from polarion_rest_api_client.open_api_client.api.test_runs import (
-    get_test_run as get_test_run_endpoint,
-)
-from polarion_rest_api_client.open_api_client.api.test_runs import (
-    get_test_runs,
     patch_test_runs,
     post_test_runs,
 )
 from polarion_rest_api_client.open_api_client.models import (
-    SparseFields,
     TestrunsListPatchRequest,
     TestrunsListPostRequest,
 )
-from polarion_rest_api_client.open_api_client.types import UNSET
 from pydantic import Field
 
+from polarion_mcp.core.client import translate_library_errors
 from polarion_mcp.models import (
     JsonValue,
     PaginatedResult,
@@ -37,13 +34,12 @@ from polarion_mcp.models import (
 from polarion_mcp.server import mcp
 from polarion_mcp.tools._shared.custom_fields import (
     STANDARD_TEST_RUN_ATTRIBUTES,
+    extract_custom_fields,
     merge_custom_fields,
 )
 from polarion_mcp.tools._shared.errors import translate_polarion_errors
 from polarion_mcp.tools._shared.fields import (
     MAX_BULK_ITEMS,
-    TEST_RUN_DETAIL_FIELDS,
-    TEST_RUN_LIST_FIELDS,
 )
 from polarion_mcp.tools._shared.guard import (
     guard_test_run_custom_fields,
@@ -55,19 +51,97 @@ from polarion_mcp.tools._shared.helpers import (
     ensure_unique_ids,
     get_client,
     reraise_with_item_context,
+    safe_str,
 )
 from polarion_mcp.tools._shared.pagination import (
     DEFAULT_PAGE_SIZE,
-    make_page,
+    make_page_from_flag,
 )
 from polarion_mcp.tools._shared.parse import (
-    as_dict,
     extract_created_short_ids,
-    parse_included_user_name_map,
-    parse_test_run_detail,
-    parse_test_run_summaries,
 )
-from polarion_mcp.tools._shared.read import get_one
+
+_LIST_TEST_RUN_FIELDS: Final[str] = (
+    "title,type,status,finishedOn,updated,author,isTemplate,groupId,template"
+)
+_LIST_FIELDS: Final[dict[str, str]] = {
+    "testruns": _LIST_TEST_RUN_FIELDS,
+    "users": "name",
+}
+_DETAIL_FIELDS: Final[dict[str, str]] = {"testruns": "@all", "users": "name"}
+_CUSTOM_FIELD_EXCLUDE_KEYS: Final[frozenset[str]] = frozenset(
+    {"author", "author_name", "document", "template"}
+)
+_MODULE_ID_PARTS: Final[int] = 3
+
+
+def _short_id(full_id: str) -> str:
+    return full_id.rsplit("/", maxsplit=1)[-1] if "/" in full_id else full_id
+
+
+def _iso_datetime(value: datetime | None) -> str:
+    return value.isoformat() if value is not None else ""
+
+
+def _document_space_and_name(attrs: dict[str, object]) -> tuple[str, str]:
+    parts = safe_str(attrs.get("document", "")).split("/", 2)
+    if len(parts) < _MODULE_ID_PARTS:
+        return ("", "")
+    return (parts[1], parts[2])
+
+
+def _select_test_cases_by(run: dm.TestRun) -> str:
+    value = run.select_test_cases_by
+    return safe_str(getattr(value, "value", value))
+
+
+def _test_run_custom_fields(run: dm.TestRun) -> dict[str, object]:
+    custom_fields = extract_custom_fields(
+        dict(run.additional_attributes), STANDARD_TEST_RUN_ATTRIBUTES
+    )
+    for key in _CUSTOM_FIELD_EXCLUDE_KEYS:
+        custom_fields.pop(key, None)
+    return custom_fields
+
+
+def _test_run_summary(run: dm.TestRun) -> TestRunSummary:
+    attrs = dict(run.additional_attributes)
+    return TestRunSummary(
+        id=safe_str(run.id),
+        title=safe_str(run.title),
+        type=safe_str(run.type),
+        status=safe_str(run.status),
+        finished_on=_iso_datetime(run.finished_on),
+        updated=safe_str(attrs.get("updated", "")),
+        author_name=safe_str(attrs.get("author_name", "")),
+        is_template=bool(run.is_template),
+        group_id=safe_str(run.group_id),
+        template_id=_short_id(safe_str(attrs.get("template", ""))),
+    )
+
+
+def _test_run_detail(
+    run: dm.TestRun, *, project_id: str, fallback_id: str = ""
+) -> TestRunDetail:
+    attrs = dict(run.additional_attributes)
+    space_id, document_name = _document_space_and_name(attrs)
+    summary = _test_run_summary(run)
+    if not summary.id:
+        summary = summary.model_copy(update={"id": fallback_id})
+    content = run.home_page_content.value if run.home_page_content else ""
+    return TestRunDetail(
+        **summary.model_dump(),
+        project_id=project_id,
+        author_id=_short_id(safe_str(attrs.get("author", ""))),
+        created=safe_str(attrs.get("created", "")),
+        space_id=space_id,
+        document_name=document_name,
+        query=safe_str(run.query),
+        select_test_cases_by=_select_test_cases_by(run),
+        use_report_from_template=bool(run.use_report_from_template),
+        content_html=safe_str(content),
+        custom_fields=_test_run_custom_fields(run),
+    )
 
 
 def _build_test_run_resource(
@@ -347,34 +421,32 @@ async def list_test_runs(  # noqa: PLR0913
     from an unfiltered page first.
     """
     client = get_client(ctx)
-    fields = SparseFields.from_dict(
-        {
-            "fields[testruns]": TEST_RUN_LIST_FIELDS,
-            "fields[users]": "name",
-        }
-    )
-    with translate_polarion_errors(
-        action="list test runs",
-        not_found=(
-            f"Project '{project_id}' not found. "
-            "Use `list_projects` to discover valid project IDs."
+    with (
+        translate_polarion_errors(
+            action="list test runs",
+            not_found=(
+                f"Project '{project_id}' not found. "
+                "Use `list_projects` to discover valid project IDs."
+            ),
         ),
+        translate_library_errors(),
     ):
-        result = await get_test_runs.asyncio_detailed(
-            encode_path_segment(project_id),
-            client=client.api,
-            fields=fields,
+        runs, has_more = await client.project(project_id).test_runs.async_get_multi(
+            query or "",
+            fields=_LIST_FIELDS,
             include="author",
-            query=query if query is not None else UNSET,
-            templates=True if templates else UNSET,
-            pagesize=page_size,
-            pagenumber=page_number,
+            templates=templates,
+            page_size=page_size,
+            page_number=page_number,
         )
-        response = client.unwrap(result).to_dict()
 
-    items = parse_test_run_summaries(response)
-
-    return make_page(items, response, page_number, page_size)
+    items = [_test_run_summary(run) for run in runs]
+    return make_page_from_flag(
+        items,
+        has_more=has_more,
+        page_number=page_number,
+        page_size=page_size,
+    )
 
 
 @mcp.tool(
@@ -400,33 +472,30 @@ async def get_test_run(
     is true. Never feed back a blanked (flag=False) body.
     """
     client = get_client(ctx)
-    with translate_polarion_errors(
-        action="access test run",
-        not_found=(
-            f"Test run '{test_run_id}' not found in project '{project_id}'. "
-            "Use `list_test_runs` to discover valid IDs."
+    not_found = (
+        f"Test run '{test_run_id}' not found in project '{project_id}'. "
+        "Use `list_test_runs` to discover valid IDs."
+    )
+    with (
+        translate_polarion_errors(
+            action="access test run",
+            not_found=not_found,
+            runtime_detail=f"get test run '{test_run_id}'",
         ),
-        runtime_detail=f"get test run '{test_run_id}'",
+        translate_library_errors(),
     ):
-        response = await get_one(
-            client,
-            get_test_run_endpoint.asyncio_detailed,
-            encode_path_segment(project_id),
-            encode_path_segment(test_run_id),
-            fields={
-                "fields[testruns]": TEST_RUN_DETAIL_FIELDS,
-                "fields[users]": "name",
-            },
+        run = await client.project(project_id).test_runs.async_get(
+            test_run_id,
+            fields=_DETAIL_FIELDS,
             include="author",
         )
+        if run is None:
+            raise ValueError(not_found)
 
-    data = as_dict(response.get("data"))
-
-    detail = parse_test_run_detail(
-        data,
+    detail = _test_run_detail(
+        run,
         project_id=project_id,
         fallback_id=test_run_id,
-        user_names=parse_included_user_name_map(response),
     )
     if not include_home_page_content_html:
         # Body always travel over wire; blank per flag=False contract.
