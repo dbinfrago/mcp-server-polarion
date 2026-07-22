@@ -11,13 +11,13 @@ from typing import Annotated, cast, get_type_hints
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from polarion_rest_api_client import data_models as dm
 from polarion_rest_api_client.open_api_client.models import (
     EnumerationsSingleGetResponse,
     EnumOptionsActionResponseBody,
     WorkitemAttachmentsListGetResponse,
     WorkitemsListGetResponse,
     WorkitemsListPostResponse,
-    WorkitemsSingleGetResponse,
 )
 from polarion_rest_api_client.open_api_client.types import UNSET, Response
 from pydantic import TypeAdapter, ValidationError
@@ -57,10 +57,6 @@ from tests.polarion_mcp.tools._shared.guard._builders import (
 
 _POST_ENDPOINT = "polarion_mcp.tools.work_items.post_work_items.asyncio_detailed"
 _PATCH_ENDPOINT = "polarion_mcp.tools.work_items.patch_work_items.asyncio_detailed"
-_LIST_ENDPOINT = (
-    "polarion_mcp.tools.work_items.get_work_items_endpoint.asyncio_detailed"
-)
-_GET_ENDPOINT = "polarion_mcp.tools.work_items.get_work_item_endpoint.asyncio_detailed"
 _GUARD_WORK_ITEMS_ENDPOINT = (
     "polarion_mcp.tools._shared.guard.work_items.get_work_items.asyncio_detailed"
 )
@@ -97,15 +93,6 @@ def _list_ok(body: dict[str, object]) -> Response[WorkitemsListGetResponse]:
         content=b"",
         headers={},
         parsed=WorkitemsListGetResponse.from_dict(body),
-    )
-
-
-def _single_ok(body: dict[str, object]) -> Response[WorkitemsSingleGetResponse]:
-    return Response(
-        status_code=HTTPStatus.OK,
-        content=b"",
-        headers={},
-        parsed=WorkitemsSingleGetResponse.from_dict(body),
     )
 
 
@@ -223,16 +210,6 @@ def _patch_work_item_endpoints(mock_client: MagicMock):  # type: ignore[no-untyp
             body = {"data": []}
         return _list_ok(body)
 
-    async def get_work_item_endpoint(  # type: ignore[no-untyped-def]
-        project_id: str, work_item_id: str, **kwargs: object
-    ):
-        params = kwargs["fields"].to_dict()
-        params.update({"include": kwargs["include"]})
-        body = await mock_client.get(
-            f"/projects/{project_id}/workitems/{work_item_id}", params=params
-        )
-        return _single_ok(body)
-
     async def guard_attachments(  # type: ignore[no-untyped-def]
         project_id: str, work_item_id: str, **kwargs: object
     ):
@@ -277,8 +254,6 @@ def _patch_work_item_endpoints(mock_client: MagicMock):  # type: ignore[no-untyp
     with (
         patch(_POST_ENDPOINT, new=AsyncMock(side_effect=post_work_items)),
         patch(_PATCH_ENDPOINT, new=AsyncMock(side_effect=patch_work_items)),
-        patch(_LIST_ENDPOINT, new=AsyncMock(side_effect=work_items_get)),
-        patch(_GET_ENDPOINT, new=AsyncMock(side_effect=get_work_item_endpoint)),
         patch(_GUARD_WORK_ITEMS_ENDPOINT, new=AsyncMock(side_effect=work_items_get)),
         patch(
             _GUARD_ATTACHMENTS_ENDPOINT,
@@ -2018,53 +1993,44 @@ class TestUpdateWorkItemsAttachmentRefDocstringClause:
 class TestListWorkItems:
     """``list_work_items`` tool."""
 
+    @staticmethod
+    def _wire(
+        mock_client: MagicMock, result: tuple[list[dm.WorkItem], bool]
+    ) -> AsyncMock:
+        """Point the high-level ``work_items.async_get_multi`` at ``result``."""
+        get_multi = AsyncMock(return_value=result)
+        project = MagicMock()
+        project.work_items.async_get_multi = get_multi
+        mock_client.project = MagicMock(return_value=project)
+        return get_multi
+
     async def test_returns_work_items(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        mock_client.get.return_value = {
-            "data": [
-                {
-                    "type": "workitems",
-                    "id": "proj1/MCPT-001",
-                    "attributes": {
-                        "title": "Login Feature",
-                        "type": "requirement",
-                        "status": "draft",
-                        "priority": "90.0",
-                        "updated": "2026-04-29T10:23:00Z",
-                    },
-                    "relationships": {
-                        "module": {
-                            "data": {
-                                "type": "documents",
-                                "id": "proj1/Design/Software Requirement Specification",
-                            }
-                        },
-                        "author": {"data": {"type": "users", "id": "proj1/alice"}},
-                    },
+        items = [
+            dm.WorkItem(
+                "MCPT-001",
+                title="Login Feature",
+                type="requirement",
+                status="draft",
+                home_document=dm.DocumentReference(
+                    "Design", "Software Requirement Specification"
+                ),
+                additional_attributes={
+                    "priority": "90.0",
+                    "updated": "2026-04-29T10:23:00+00:00",
+                    "author": "proj1/alice",
+                    "author_name": "Alice A",
                 },
-                {
-                    "type": "workitems",
-                    "id": "proj1/MCPT-002",
-                    "attributes": {
-                        "title": "Logout Feature",
-                        "type": "requirement",
-                        "status": "approved",
-                    },
-                    "relationships": {
-                        "module": {"data": None},
-                    },
-                },
-            ],
-            "included": [
-                {
-                    "type": "users",
-                    "id": "proj1/alice",
-                    "attributes": {"name": "Alice A"},
-                }
-            ],
-            "meta": {"totalCount": 2},
-        }
+            ),
+            dm.WorkItem(
+                "MCPT-002",
+                title="Logout Feature",
+                type="requirement",
+                status="approved",
+            ),
+        ]
+        self._wire(mock_client, (items, False))
 
         result = await list_work_items(
             mock_ctx,
@@ -2098,10 +2064,7 @@ class TestListWorkItems:
     async def test_sparse_fieldset_requested(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        mock_client.get.return_value = {
-            "data": [],
-            "meta": {"totalCount": 0},
-        }
+        get_multi = self._wire(mock_client, ([], False))
 
         await list_work_items(
             mock_ctx,
@@ -2111,15 +2074,15 @@ class TestListWorkItems:
             page_number=1,
         )
 
-        _, kwargs = mock_client.get.call_args
-        assert "fields[workitems]" in kwargs["params"]
-        assert kwargs["params"]["include"] == "author"
-        assert kwargs["params"]["fields[users]"] == "name"
+        _, kwargs = get_multi.call_args
+        assert "workitems" in kwargs["fields"]
+        assert kwargs["include"] == "author"
+        assert kwargs["fields"]["users"] == "name"
 
     async def test_project_not_found(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        mock_client.get.side_effect = PolarionNotFoundError(
+        self._wire(mock_client, ([], False)).side_effect = PolarionNotFoundError(
             "Not found",
             status_code=404,
         )
@@ -2136,19 +2099,9 @@ class TestListWorkItems:
     async def test_strips_project_prefix_from_id(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        mock_client.get.return_value = {
-            "data": [
-                {
-                    "id": "myproject/WI-100",
-                    "attributes": {
-                        "title": "Test",
-                        "type": "task",
-                        "status": "open",
-                    },
-                },
-            ],
-            "meta": {"totalCount": 1},
-        }
+        # The high-level client already shortens ids on read.
+        items = [dm.WorkItem("WI-100", title="Test", type="task", status="open")]
+        self._wire(mock_client, (items, False))
 
         result = await list_work_items(
             mock_ctx,
@@ -2163,10 +2116,7 @@ class TestListWorkItems:
     async def test_query_param_forwarded(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        mock_client.get.return_value = {
-            "data": [],
-            "meta": {"totalCount": 0},
-        }
+        get_multi = self._wire(mock_client, ([], False))
 
         await list_work_items(
             mock_ctx,
@@ -2176,16 +2126,13 @@ class TestListWorkItems:
             page_number=1,
         )
 
-        _, kwargs = mock_client.get.call_args
-        assert kwargs["params"]["query"] == "type:testCase"
+        args, _ = get_multi.call_args
+        assert args[0] == "type:testCase"
 
-    async def test_query_none_omits_param(
+    async def test_query_none_becomes_empty_string(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        mock_client.get.return_value = {
-            "data": [],
-            "meta": {"totalCount": 0},
-        }
+        get_multi = self._wire(mock_client, ([], False))
 
         await list_work_items(
             mock_ctx,
@@ -2195,8 +2142,8 @@ class TestListWorkItems:
             page_number=1,
         )
 
-        _, kwargs = mock_client.get.call_args
-        assert "query" not in kwargs["params"]
+        args, _ = get_multi.call_args
+        assert args[0] == ""
 
     async def test_sql_prefix_query_passed_verbatim(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
@@ -2205,10 +2152,7 @@ class TestListWorkItems:
             "SQL:(SELECT item.* FROM POLARION.WORKITEM item "
             "WHERE item.C_TYPE = 'requirement')"
         )
-        mock_client.get.return_value = {
-            "data": [],
-            "meta": {"totalCount": 0},
-        }
+        get_multi = self._wire(mock_client, ([], False))
 
         await list_work_items(
             mock_ctx,
@@ -2218,25 +2162,18 @@ class TestListWorkItems:
             page_number=1,
         )
 
-        _, kwargs = mock_client.get.call_args
-        assert kwargs["params"]["query"] == sql_query
+        args, _ = get_multi.call_args
+        assert args[0] == sql_query
 
     async def test_query_returns_matching_items(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        mock_client.get.return_value = {
-            "data": [
-                {
-                    "id": "proj1/MCPT-001",
-                    "attributes": {
-                        "title": "Login Feature",
-                        "type": "requirement",
-                        "status": "approved",
-                    },
-                },
-            ],
-            "meta": {"totalCount": 1},
-        }
+        items = [
+            dm.WorkItem(
+                "MCPT-001", title="Login Feature", type="requirement", status="approved"
+            )
+        ]
+        self._wire(mock_client, (items, False))
 
         result = await list_work_items(
             mock_ctx,
@@ -2250,31 +2187,15 @@ class TestListWorkItems:
         assert len(result.items) == 1
         assert result.items[0].id == "MCPT-001"
 
-    async def test_total_count_floor_when_api_returns_zero(
+    async def test_total_count_floor_from_item_count(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        """Polarion omit totalCount (return 0) → item count as floor."""
-        mock_client.get.return_value = {
-            "data": [
-                {
-                    "id": "proj1/MCPT-001",
-                    "attributes": {
-                        "title": "A",
-                        "type": "requirement",
-                        "status": "open",
-                    },
-                },
-                {
-                    "id": "proj1/MCPT-002",
-                    "attributes": {
-                        "title": "B",
-                        "type": "requirement",
-                        "status": "open",
-                    },
-                },
-            ],
-            "meta": {"totalCount": 0},  # Polarion quirk: 0 even when items exist
-        }
+        """No server total; total_count floors at the offset estimate."""
+        items = [
+            dm.WorkItem("MCPT-001", title="A", type="requirement", status="open"),
+            dm.WorkItem("MCPT-002", title="B", type="requirement", status="open"),
+        ]
+        self._wire(mock_client, (items, False))
 
         result = await list_work_items(
             mock_ctx,
@@ -2284,63 +2205,52 @@ class TestListWorkItems:
             page_number=1,
         )
 
-        # Floor = returned item count.
         assert result.total_count >= 2
 
 
 class TestGetWorkItem:
     """``get_work_item`` tool."""
 
+    @staticmethod
+    def _wire(mock_client: MagicMock, work_item: dm.WorkItem | None) -> AsyncMock:
+        """Point the high-level ``work_items.async_get`` at ``work_item``."""
+        get = AsyncMock(return_value=work_item)
+        project = MagicMock()
+        project.work_items.async_get = get
+        mock_client.project = MagicMock(return_value=project)
+        return get
+
     async def test_returns_work_item_detail(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        mock_client.get.return_value = {
-            "data": {
-                "type": "workitems",
-                "id": "proj1/MCPT-001",
-                "attributes": {
-                    "title": "Login Feature",
-                    "type": "requirement",
-                    "status": "draft",
-                    "priority": "75.0",
-                    "updated": "2026-04-29T10:23:00Z",
-                    "created": "2026-04-01T09:00:00Z",
-                    "outlineNumber": "1.2.3",
-                    "hyperlinks": [
-                        {
-                            "role": "ref_ext",
-                            "title": "Spec",
-                            "uri": "https://example.com/spec",
-                        },
-                        {"role": "impl", "title": "", "uri": ""},
-                    ],
-                    "description": {
-                        "type": "text/html",
-                        "value": (
-                            "<p>User must be able to <strong>log in</strong>.</p>"
-                        ),
-                    },
-                },
-                "relationships": {
-                    "module": {
-                        "data": {
-                            "type": "documents",
-                            "id": "proj1/Design/SRS",
-                        }
-                    },
-                    "assignee": {"data": [{"type": "users", "id": "proj1/alice"}]},
-                    "author": {"data": {"type": "users", "id": "proj1/bob"}},
-                },
-            },
-            "included": [
-                {"type": "users", "id": "proj1/bob", "attributes": {"name": "Bob B"}},
-                {
-                    "type": "users",
-                    "id": "proj1/alice",
-                    "attributes": {"name": "Alice A"},
-                },
+        work_item = dm.WorkItem(
+            "MCPT-001",
+            title="Login Feature",
+            type="requirement",
+            status="draft",
+            description=dm.TextContent(
+                "text/html",
+                "<p>User must be able to <strong>log in</strong>.</p>",
+            ),
+            home_document=dm.DocumentReference("Design", "SRS"),
+            hyperlinks=[
+                dm.HyperLink(
+                    role="ref_ext", title="Spec", uri="https://example.com/spec"
+                ),
+                dm.HyperLink(role="impl", title="", uri=""),
             ],
-        }
+            additional_attributes={
+                "priority": "75.0",
+                "updated": "2026-04-29T10:23:00+00:00",
+                "created": "2026-04-01T09:00:00+00:00",
+                "outlineNumber": "1.2.3",
+                "author": "proj1/bob",
+                "author_name": "Bob B",
+                "assignee": ["proj1/alice"],
+                "assignee_name": ["Alice A"],
+            },
+        )
+        self._wire(mock_client, work_item)
 
         result = await get_work_item(
             mock_ctx,
@@ -2378,23 +2288,15 @@ class TestGetWorkItem:
     async def test_include_description_html_false_blanks_field(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        """include_description_html=False blank field — body still travel
-        (``@all`` for customs); passed explicit, direct calls bypass defaults.
-        """
-        mock_client.get.return_value = {
-            "data": {
-                "id": "proj1/MCPT-007",
-                "attributes": {
-                    "title": "work item",
-                    "type": "task",
-                    "status": "draft",
-                    "description": {
-                        "type": "text/html",
-                        "value": "<p>should be hidden</p>",
-                    },
-                },
-            },
-        }
+        """include_description_html=False blanks field — body still travels."""
+        work_item = dm.WorkItem(
+            "MCPT-007",
+            title="work item",
+            type="task",
+            status="draft",
+            description=dm.TextContent("text/html", "<p>should be hidden</p>"),
+        )
+        self._wire(mock_client, work_item)
 
         result = await get_work_item(
             mock_ctx,
@@ -2404,31 +2306,24 @@ class TestGetWorkItem:
         )
 
         assert result.description_html == ""
-        # Other metadata still populated.
         assert result.title == "work item"
 
     async def test_polarion_specific_markup_round_trips(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        """Polarion spans / data-* attrs survive read.
-
-        Round-trip guarantee for update_work_items description_html.
-        """
+        """Polarion spans / data-* attrs survive read (round-trip guarantee)."""
         raw = (
             '<p>Refs <span class="polarion-rte-link" '
             'data-item-id="MCPT-9" data-scope="proj1">MCPT-9</span></p>'
         )
-        mock_client.get.return_value = {
-            "data": {
-                "id": "proj1/MCPT-008",
-                "attributes": {
-                    "title": "RT",
-                    "type": "task",
-                    "status": "draft",
-                    "description": {"type": "text/html", "value": raw},
-                },
-            },
-        }
+        work_item = dm.WorkItem(
+            "MCPT-008",
+            title="RT",
+            type="task",
+            status="draft",
+            description=dm.TextContent("text/html", raw),
+        )
+        self._wire(mock_client, work_item)
 
         result = await get_work_item(
             mock_ctx,
@@ -2442,17 +2337,14 @@ class TestGetWorkItem:
     async def test_defect_severity_and_open_resolution(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        mock_client.get.return_value = {
-            "data": {
-                "id": "proj1/MCPT-500",
-                "attributes": {
-                    "title": "Login crashes",
-                    "type": "defect",
-                    "status": "open",
-                    "severity": "blocker",
-                },
-            },
-        }
+        work_item = dm.WorkItem(
+            "MCPT-500",
+            title="Login crashes",
+            type="defect",
+            status="open",
+            additional_attributes={"severity": "blocker"},
+        )
+        self._wire(mock_client, work_item)
 
         result = await get_work_item(
             mock_ctx,
@@ -2466,16 +2358,8 @@ class TestGetWorkItem:
     async def test_no_description(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        mock_client.get.return_value = {
-            "data": {
-                "id": "proj1/MCPT-002",
-                "attributes": {
-                    "title": "Minimal",
-                    "type": "task",
-                    "status": "open",
-                },
-            },
-        }
+        work_item = dm.WorkItem("MCPT-002", title="Minimal", type="task", status="open")
+        self._wire(mock_client, work_item)
 
         result = await get_work_item(
             mock_ctx,
@@ -2485,7 +2369,6 @@ class TestGetWorkItem:
         )
 
         assert result.description_html == ""
-        # Defaults for detail-only fields.
         assert result.author_id == ""
         assert result.author_name == ""
         assert result.created == ""
@@ -2497,7 +2380,7 @@ class TestGetWorkItem:
     async def test_not_found_raises_value_error(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        mock_client.get.side_effect = PolarionNotFoundError(
+        self._wire(mock_client, None).side_effect = PolarionNotFoundError(
             "Not found",
             status_code=404,
         )
@@ -2509,19 +2392,24 @@ class TestGetWorkItem:
                 work_item_id="MCPT-999",
             )
 
-    async def test_api_path_includes_work_item_id(
+    async def test_none_result_raises_value_error(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        mock_client.get.return_value = {
-            "data": {
-                "id": "proj1/MCPT-010",
-                "attributes": {
-                    "title": "Test",
-                    "type": "task",
-                    "status": "open",
-                },
-            },
-        }
+        """A well-formed empty body (None) is still surfaced as not found."""
+        self._wire(mock_client, None)
+
+        with pytest.raises(ValueError, match="not found"):
+            await get_work_item(
+                mock_ctx,
+                project_id="proj1",
+                work_item_id="MCPT-999",
+            )
+
+    async def test_get_called_with_work_item_id(
+        self, mock_ctx: MagicMock, mock_client: AsyncMock
+    ) -> None:
+        work_item = dm.WorkItem("MCPT-010", title="Test", type="task", status="open")
+        get = self._wire(mock_client, work_item)
 
         await get_work_item(
             mock_ctx,
@@ -2529,32 +2417,29 @@ class TestGetWorkItem:
             work_item_id="MCPT-010",
         )
 
-        call_path = mock_client.get.call_args[0][0]
-        expected = "/projects/proj1/workitems/MCPT-010"
-        assert call_path == expected
+        mock_client.project.assert_called_once_with("proj1")
+        args, _ = get.call_args
+        assert args[0] == "MCPT-010"
 
     async def test_custom_fields_populated_from_response(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
         """Inline non-standard attrs flow through as ``custom_fields``."""
         rich_value = {"type": "text/html", "value": "<p>note</p>"}
-        mock_client.get.return_value = {
-            "data": {
-                "id": "proj1/MCPT-999",
-                "attributes": {
-                    # Standard attrs: excluded from custom_fields.
-                    "title": "work item with customs",
-                    "type": "softwarerequirement",
-                    "status": "approved",
-                    "priority": "50.0",
-                    # Inline customs: top-level, not nested.
-                    "riskLevel": "high",
-                    "category": "user",
-                    "effortHours": 12.0,
-                    "reviewerNote": rich_value,
-                },
+        work_item = dm.WorkItem(
+            "MCPT-999",
+            title="work item with customs",
+            type="softwarerequirement",
+            status="approved",
+            additional_attributes={
+                "priority": "50.0",
+                "riskLevel": "high",
+                "category": "user",
+                "effortHours": 12.0,
+                "reviewerNote": rich_value,
             },
-        }
+        )
+        self._wire(mock_client, work_item)
 
         result = await get_work_item(
             mock_ctx,
@@ -2570,20 +2455,41 @@ class TestGetWorkItem:
             "reviewerNote": rich_value,
         }
 
+    async def test_custom_fields_exclude_name_resolution_keys(
+        self, mock_ctx: MagicMock, mock_client: AsyncMock
+    ) -> None:
+        """author/assignee + their _name keys never leak into custom_fields."""
+        work_item = dm.WorkItem(
+            "MCPT-42",
+            title="named",
+            type="task",
+            status="open",
+            additional_attributes={
+                "author": "proj1/bob",
+                "author_name": "Bob B",
+                "assignee": ["proj1/alice"],
+                "assignee_name": ["Alice A"],
+                "riskLevel": "high",
+            },
+        )
+        self._wire(mock_client, work_item)
+
+        result = await get_work_item(
+            mock_ctx,
+            project_id="proj1",
+            work_item_id="MCPT-42",
+        )
+
+        assert result.custom_fields == {"riskLevel": "high"}
+
     async def test_custom_fields_empty_when_only_standard_attrs(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
         """All-standard attributes → empty custom_fields dict."""
-        mock_client.get.return_value = {
-            "data": {
-                "id": "proj1/MCPT-100",
-                "attributes": {
-                    "title": "No customs",
-                    "type": "task",
-                    "status": "open",
-                },
-            },
-        }
+        work_item = dm.WorkItem(
+            "MCPT-100", title="No customs", type="task", status="open"
+        )
+        self._wire(mock_client, work_item)
 
         result = await get_work_item(
             mock_ctx,
@@ -2593,16 +2499,14 @@ class TestGetWorkItem:
 
         assert result.custom_fields == {}
 
-    async def test_sparse_fieldset_uses_all_token(
+    async def test_include_requests_assignee_and_author(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        """``fields[workitems]=@all`` = only token that surface customs."""
-        mock_client.get.return_value = {
-            "data": {
-                "id": "proj1/MCPT-1",
-                "attributes": {"title": "x", "type": "task", "status": "open"},
-            },
-        }
+        """include=assignee,author is what resolves the user display names;
+        the high-level ``async_get`` hard-codes ``@all`` + fields[users]=name.
+        """
+        work_item = dm.WorkItem("MCPT-1", title="x", type="task", status="open")
+        get = self._wire(mock_client, work_item)
 
         await get_work_item(
             mock_ctx,
@@ -2610,10 +2514,8 @@ class TestGetWorkItem:
             work_item_id="MCPT-1",
         )
 
-        _, kwargs = mock_client.get.call_args
-        assert kwargs["params"]["fields[workitems]"] == "@all"
-        assert kwargs["params"]["include"] == "assignee,author"
-        assert kwargs["params"]["fields[users]"] == "name"
+        _, kwargs = get.call_args
+        assert kwargs["include"] == "assignee,author"
 
 
 class TestReadWorkItem:
@@ -2623,37 +2525,35 @@ class TestReadWorkItem:
     body to Markdown via ``html_to_markdown()``.
     """
 
+    @staticmethod
+    def _wire(mock_client: MagicMock, work_item: dm.WorkItem | None) -> AsyncMock:
+        get = AsyncMock(return_value=work_item)
+        project = MagicMock()
+        project.work_items.async_get = get
+        mock_client.project = MagicMock(return_value=project)
+        return get
+
     async def test_html_body_converted_to_markdown(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        mock_client.get.return_value = {
-            "data": {
-                "type": "workitems",
-                "id": "proj1/MCPT-001",
-                "attributes": {
-                    "title": "Login Feature",
-                    "type": "requirement",
-                    "status": "draft",
-                    "priority": "75.0",
-                    "outlineNumber": "1.2.3",
-                    "description": {
-                        "type": "text/html",
-                        "value": (
-                            "<p>User must be able to <strong>log in</strong>.</p>"
-                        ),
-                    },
-                },
-                "relationships": {
-                    "module": {
-                        "data": {"type": "documents", "id": "proj1/Design/SRS"},
-                    },
-                    "author": {"data": {"type": "users", "id": "proj1/bob"}},
-                },
+        work_item = dm.WorkItem(
+            "MCPT-001",
+            title="Login Feature",
+            type="requirement",
+            status="draft",
+            description=dm.TextContent(
+                "text/html",
+                "<p>User must be able to <strong>log in</strong>.</p>",
+            ),
+            home_document=dm.DocumentReference("Design", "SRS"),
+            additional_attributes={
+                "priority": "75.0",
+                "outlineNumber": "1.2.3",
+                "author": "proj1/bob",
+                "author_name": "Bob B",
             },
-            "included": [
-                {"type": "users", "id": "proj1/bob", "attributes": {"name": "Bob B"}}
-            ],
-        }
+        )
+        self._wire(mock_client, work_item)
 
         result = await read_work_item(
             mock_ctx,
@@ -2677,16 +2577,8 @@ class TestReadWorkItem:
     async def test_empty_description_yields_empty_markdown(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        mock_client.get.return_value = {
-            "data": {
-                "id": "proj1/MCPT-002",
-                "attributes": {
-                    "title": "Minimal",
-                    "type": "task",
-                    "status": "open",
-                },
-            },
-        }
+        work_item = dm.WorkItem("MCPT-002", title="Minimal", type="task", status="open")
+        self._wire(mock_client, work_item)
 
         result = await read_work_item(
             mock_ctx,
@@ -2699,24 +2591,19 @@ class TestReadWorkItem:
     async def test_polarion_specific_markup_collapses_to_text(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        """Read-only contract: WorkItemRead.description NOT round-trip shape —
-        feed it back lose polarion-rte-link span.
-        """
+        """Read-only contract: WorkItemRead.description NOT round-trip shape."""
         raw = (
             '<p>Refs <span class="polarion-rte-link" '
             'data-item-id="MCPT-9" data-scope="proj1">MCPT-9</span></p>'
         )
-        mock_client.get.return_value = {
-            "data": {
-                "id": "proj1/MCPT-008",
-                "attributes": {
-                    "title": "RT",
-                    "type": "task",
-                    "status": "draft",
-                    "description": {"type": "text/html", "value": raw},
-                },
-            },
-        }
+        work_item = dm.WorkItem(
+            "MCPT-008",
+            title="RT",
+            type="task",
+            status="draft",
+            description=dm.TextContent("text/html", raw),
+        )
+        self._wire(mock_client, work_item)
 
         result = await read_work_item(
             mock_ctx,
@@ -2731,7 +2618,7 @@ class TestReadWorkItem:
     async def test_not_found_raises_value_error(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        mock_client.get.side_effect = PolarionNotFoundError(
+        self._wire(mock_client, None).side_effect = PolarionNotFoundError(
             "Not found",
             status_code=404,
         )
@@ -2746,7 +2633,7 @@ class TestReadWorkItem:
     async def test_auth_error_raises_permission_error(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        mock_client.get.side_effect = PolarionAuthError(
+        self._wire(mock_client, None).side_effect = PolarionAuthError(
             "Unauthorized",
             status_code=401,
         )
@@ -2761,7 +2648,7 @@ class TestReadWorkItem:
     async def test_generic_error_raises_runtime_error(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        mock_client.get.side_effect = PolarionError(
+        self._wire(mock_client, None).side_effect = PolarionError(
             "boom",
             status_code=500,
         )
@@ -2778,27 +2665,24 @@ class TestReadWorkItem:
     ) -> None:
         """Defect-specific fields (severity, resolution) and customs survive."""
         rich_value = {"type": "text/html", "value": "<p>note</p>"}
-        mock_client.get.return_value = {
-            "data": {
-                "id": "proj1/MCPT-500",
-                "attributes": {
-                    "title": "Login crashes",
-                    "type": "defect",
-                    "status": "closed",
-                    "severity": "blocker",
-                    "resolution": "fixed",
-                    "hyperlinks": [
-                        {
-                            "role": "ref_ext",
-                            "title": "Spec",
-                            "uri": "https://example.com/spec",
-                        },
-                    ],
-                    "riskLevel": "high",
-                    "reviewerNote": rich_value,
-                },
+        work_item = dm.WorkItem(
+            "MCPT-500",
+            title="Login crashes",
+            type="defect",
+            status="closed",
+            hyperlinks=[
+                dm.HyperLink(
+                    role="ref_ext", title="Spec", uri="https://example.com/spec"
+                ),
+            ],
+            additional_attributes={
+                "severity": "blocker",
+                "resolution": "fixed",
+                "riskLevel": "high",
+                "reviewerNote": rich_value,
             },
-        }
+        )
+        self._wire(mock_client, work_item)
 
         result = await read_work_item(
             mock_ctx,
@@ -2810,7 +2694,6 @@ class TestReadWorkItem:
         assert result.resolution == "fixed"
         assert len(result.hyperlinks) == 1
         assert result.hyperlinks[0].uri == "https://example.com/spec"
-        # Customs stay raw — dict round-trip through update_work_items.
         assert result.custom_fields == {
             "riskLevel": "high",
             "reviewerNote": rich_value,
@@ -2820,12 +2703,8 @@ class TestReadWorkItem:
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
         """WorkItemRead expose no description_html — read-only contract."""
-        mock_client.get.return_value = {
-            "data": {
-                "id": "proj1/MCPT-1",
-                "attributes": {"title": "x", "type": "task", "status": "open"},
-            },
-        }
+        work_item = dm.WorkItem("MCPT-1", title="x", type="task", status="open")
+        self._wire(mock_client, work_item)
 
         result = await read_work_item(
             mock_ctx,

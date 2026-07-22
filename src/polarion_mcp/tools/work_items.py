@@ -6,15 +6,10 @@
 from __future__ import annotations
 
 import logging
-from typing import cast
+from typing import Final, cast
 
 from fastmcp import Context
-from polarion_rest_api_client.open_api_client.api.work_items import (
-    get_work_item as get_work_item_endpoint,
-)
-from polarion_rest_api_client.open_api_client.api.work_items import (
-    get_work_items as get_work_items_endpoint,
-)
+from polarion_rest_api_client import data_models as dm
 from polarion_rest_api_client.open_api_client.api.work_items import (
     patch_work_items,
     post_work_items,
@@ -26,7 +21,9 @@ from polarion_rest_api_client.open_api_client.models import (
 from polarion_rest_api_client.open_api_client.types import UNSET
 from pydantic import Field
 
+from polarion_mcp.core.client import translate_library_errors
 from polarion_mcp.models import (
+    Hyperlink,
     JsonValue,
     PaginatedResult,
     WorkItemCreateSpec,
@@ -40,13 +37,12 @@ from polarion_mcp.models import (
 from polarion_mcp.server import mcp
 from polarion_mcp.tools._shared.custom_fields import (
     STANDARD_WORK_ITEM_ATTRIBUTES,
+    extract_custom_fields,
     merge_custom_fields,
 )
 from polarion_mcp.tools._shared.errors import translate_polarion_errors
 from polarion_mcp.tools._shared.fields import (
     MAX_BULK_ITEMS,
-    WORK_ITEM_DETAIL_FIELDS,
-    WORK_ITEM_LIST_FIELDS,
 )
 from polarion_mcp.tools._shared.guard import (
     guard_hyperlink_roles,
@@ -61,20 +57,16 @@ from polarion_mcp.tools._shared.helpers import (
     ensure_unique_ids,
     get_client,
     reraise_with_item_context,
+    safe_str,
     validate_work_item_id_for_lucene,
 )
 from polarion_mcp.tools._shared.pagination import (
     DEFAULT_PAGE_SIZE,
-    make_page,
+    make_page_from_flag,
 )
 from polarion_mcp.tools._shared.parse import (
-    as_dict,
     extract_created_short_ids,
-    parse_included_user_name_map,
-    parse_work_item_detail,
-    parse_work_item_summaries,
 )
-from polarion_mcp.tools._shared.read import get_one, read_page
 from polarion_mcp.utils import (
     html_to_markdown,
     markdown_to_html,
@@ -83,6 +75,126 @@ from polarion_mcp.utils import (
 )
 
 logger = logging.getLogger("polarion_mcp.tools.work_items")
+
+# Sparse fieldsets for the high-level client (list keeps it lean; detail pulls
+# @all for inline custom fields). ``fields[users]=name`` + ``include=`` are what
+# make the library resolve author/assignee display names into
+# ``additional_attributes[<rel>_name]``.
+_LIST_FIELDS: Final[dict[str, str]] = {
+    "workitems": "title,type,status,priority,updated,module,author",
+    "users": "name",
+}
+# Name-resolution keys the library injects into ``additional_attributes`` next to
+# real custom fields; excluded from ``custom_fields`` alongside standard attrs.
+_NAME_RESOLUTION_KEYS: Final[frozenset[str]] = frozenset(
+    {"author", "author_name", "assignee", "assignee_name"}
+)
+
+
+def _short_id(full_id: str) -> str:
+    """Strip path prefix from a JSON:API id (``"p/MCPT-1"`` -> ``"MCPT-1"``)."""
+    return full_id.rsplit("/", maxsplit=1)[-1] if "/" in full_id else full_id
+
+
+def _wi_custom_fields(work_item: dm.WorkItem) -> dict[str, object]:
+    """Custom fields = ``additional_attributes`` minus standard scalar attrs and
+    the injected ``<rel>``/``<rel>_name`` resolution keys.
+    """
+    bag = extract_custom_fields(
+        dict(work_item.additional_attributes), STANDARD_WORK_ITEM_ATTRIBUTES
+    )
+    return {k: v for k, v in bag.items() if k not in _NAME_RESOLUTION_KEYS}
+
+
+def _wi_hyperlinks(work_item: dm.WorkItem) -> list[Hyperlink]:
+    """``dm.HyperLink`` list (no-uri skipped) -> MCP ``Hyperlink`` models."""
+    links: list[Hyperlink] = []
+    for link in work_item.hyperlinks or []:
+        if not link.uri:
+            continue
+        links.append(
+            Hyperlink(
+                role=safe_str(link.role),
+                title=safe_str(link.title),
+                uri=link.uri,
+            )
+        )
+    return links
+
+
+def _wi_space_and_document(work_item: dm.WorkItem) -> tuple[str, str]:
+    """``(space_id, document_name)`` from the ``module`` (home_document) rel."""
+    home = work_item.home_document
+    if home is None:
+        return ("", "")
+    return (safe_str(home.module_folder), safe_str(home.module_name))
+
+
+def _work_item_summary(work_item: dm.WorkItem) -> WorkItemSummary:
+    """``dm.WorkItem`` (list fields) -> ``WorkItemSummary``."""
+    attrs = work_item.additional_attributes
+    space_id, document_name = _wi_space_and_document(work_item)
+    return WorkItemSummary(
+        id=safe_str(work_item.id),
+        title=safe_str(work_item.title),
+        type=safe_str(work_item.type),
+        status=safe_str(work_item.status),
+        priority=safe_str(attrs.get("priority", "")),
+        updated=safe_str(attrs.get("updated", "")),
+        space_id=space_id,
+        document_name=document_name,
+        author_name=safe_str(attrs.get("author_name", "")),
+    )
+
+
+def _work_item_detail(
+    work_item: dm.WorkItem, *, project_id: str, fallback_id: str
+) -> WorkItemDetail:
+    """``dm.WorkItem`` (``@all`` + include=assignee,author) -> ``WorkItemDetail``.
+
+    Description passes through as raw HTML for unchanged round-trip. Author and
+    assignee ids are shortened; display names come from the library's
+    ``<rel>_name`` resolution keys.
+    """
+    attrs = work_item.additional_attributes
+    space_id, document_name = _wi_space_and_document(work_item)
+
+    description_html = ""
+    if work_item.description is not None:
+        description_html = safe_str(work_item.description.value)
+
+    assignee_full = attrs.get("assignee", [])
+    assignee_ids = (
+        [_short_id(safe_str(uid)) for uid in assignee_full]
+        if isinstance(assignee_full, list)
+        else []
+    )
+    assignee_names = attrs.get("assignee_name", [])
+    if not isinstance(assignee_names, list):
+        assignee_names = []
+
+    return WorkItemDetail(
+        id=safe_str(work_item.id) or fallback_id,
+        title=safe_str(work_item.title),
+        type=safe_str(work_item.type),
+        status=safe_str(work_item.status),
+        priority=safe_str(attrs.get("priority", "")),
+        updated=safe_str(attrs.get("updated", "")),
+        space_id=space_id,
+        document_name=document_name,
+        author_name=safe_str(attrs.get("author_name", "")),
+        description_html=description_html,
+        project_id=project_id,
+        author_id=_short_id(safe_str(attrs.get("author", ""))),
+        assignee_ids=assignee_ids,
+        assignee_names=[safe_str(n) for n in assignee_names],
+        created=safe_str(attrs.get("created", "")),
+        resolution=safe_str(attrs.get("resolution", "")),
+        severity=safe_str(attrs.get("severity", "")),
+        outline_number=safe_str(attrs.get("outlineNumber", "")),
+        hyperlinks=_wi_hyperlinks(work_item),
+        custom_fields=_wi_custom_fields(work_item),
+    )
 
 
 def _build_work_item_resource(
@@ -507,33 +619,31 @@ async def list_work_items(
     For one known id, use get_work_item instead of scanning.
     """
     client = get_client(ctx)
-    with translate_polarion_errors(
-        action="list work items",
-        not_found=(
-            f"Project '{project_id}' not found. "
-            "Use `list_projects` to discover valid project IDs."
+    with (
+        translate_polarion_errors(
+            action="list work items",
+            not_found=(
+                f"Project '{project_id}' not found. "
+                "Use `list_projects` to discover valid project IDs."
+            ),
         ),
+        translate_library_errors(),
     ):
-        response = await read_page(
-            client,
-            get_work_items_endpoint.asyncio_detailed,
-            encode_path_segment(project_id),
-            fields={
-                "fields[workitems]": WORK_ITEM_LIST_FIELDS,
-                # fields[users]=name trims the author resolve payload.
-                "fields[users]": "name",
-            },
-            # include author resolve display name.
+        work_items, has_more = await client.project(
+            project_id
+        ).work_items.async_get_multi(
+            query or "",
+            fields=_LIST_FIELDS,
+            # include author -> resolve display name into additional_attributes.
             include="author",
             page_size=page_size,
             page_number=page_number,
-            query=query,
         )
 
-    data = response.get("data", [])
-    items = parse_work_item_summaries(data, parse_included_user_name_map(response))
-
-    return make_page(items, response, page_number, page_size)
+    items = [_work_item_summary(wi) for wi in work_items]
+    return make_page_from_flag(
+        items, has_more=has_more, page_number=page_number, page_size=page_size
+    )
 
 
 @mcp.tool(
@@ -557,34 +667,35 @@ async def get_work_item(
     a blanked (flag=False) body.
     """
     client = get_client(ctx)
-    with translate_polarion_errors(
-        action="access work item",
-        not_found=(
-            f"Work item '{work_item_id}' not found in project "
-            f"'{project_id}'. "
-            "Use `list_work_items` to discover valid IDs."
+    with (
+        translate_polarion_errors(
+            action="access work item",
+            not_found=(
+                f"Work item '{work_item_id}' not found in project "
+                f"'{project_id}'. "
+                "Use `list_work_items` to discover valid IDs."
+            ),
+            runtime_detail=f"get work item '{work_item_id}'",
         ),
-        runtime_detail=f"get work item '{work_item_id}'",
+        translate_library_errors(),
     ):
-        response = await get_one(
-            client,
-            get_work_item_endpoint.asyncio_detailed,
-            encode_path_segment(project_id),
-            encode_path_segment(work_item_id),
-            fields={
-                "fields[workitems]": WORK_ITEM_DETAIL_FIELDS,
-                "fields[users]": "name",
-            },
+        # async_get hard-codes @all + fields[users]=name internally; only
+        # include controls whether user names get resolved.
+        work_item = await client.project(project_id).work_items.async_get(
+            work_item_id,
             include="assignee,author",
         )
 
-    data = as_dict(response.get("data"))
+    if work_item is None:
+        # Library returns None only for a well-formed empty body; a genuine
+        # missing item raises 404 (translated above). Treat as not found.
+        raise ValueError(
+            f"Work item '{work_item_id}' not found in project '{project_id}'. "
+            "Use `list_work_items` to discover valid IDs."
+        )
 
-    detail = parse_work_item_detail(
-        data,
-        project_id=project_id,
-        fallback_id=work_item_id,
-        user_names=parse_included_user_name_map(response),
+    detail = _work_item_detail(
+        work_item, project_id=project_id, fallback_id=work_item_id
     )
     if not include_description_html:
         # Body always travel over wire; blank it per the False contract.
