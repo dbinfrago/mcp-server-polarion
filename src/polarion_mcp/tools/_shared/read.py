@@ -27,7 +27,7 @@ def _sparse(fields: dict[str, str]) -> SparseFields:
     return SparseFields.from_dict(fields)
 
 
-async def read_page[T: _Parsed](
+async def read_page[T: _Parsed](  # noqa: PLR0913
     client: PolarionClient,
     fetch: Callable[..., Awaitable[Response[T]]],
     *path: str,

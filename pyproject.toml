@@ -68,6 +68,12 @@ evals = [
     "litellm>=1.83.10,<1.89",
 ]
 
+[tool.uv.sources]
+# ponytail: local editable source consuming the PART A library fixes
+# (backlinks, include/name-resolution, comments, project listing) until a
+# release carrying them is published; machine-specific, do not ship to main.
+polarion-rest-api-client = { path = "../polarion-rest-api-client", editable = true }
+
 [tool.setuptools_scm]
 local_scheme = "no-local-version"
 version_file = "src/polarion_mcp/_version.py"
@@ -108,6 +114,10 @@ include = ["src/polarion_mcp"]
 
 [tool.ty.environment]
 python-version = "3.13"
+# ty does not follow setuptools' MetaPathFinder editable install; point it at
+# the sibling library source so imports resolve. Pairs with the local editable
+# [tool.uv.sources] entry; both are temporary until a release is published.
+extra-paths = ["../polarion-rest-api-client"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

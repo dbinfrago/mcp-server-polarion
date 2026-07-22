@@ -24,11 +24,16 @@ from unittest.mock import patch
 import httpx
 import pytest
 import respx
+from polarion_rest_api_client.errors import (
+    PolarionApiException,
+    PolarionApiUnexpectedException,
+)
 from polarion_rest_api_client.open_api_client.types import Response
 
 from polarion_mcp.core.client import (
     _MAX_ERROR_DETAIL_LEN,
     PolarionClient,
+    translate_library_errors,
 )
 from polarion_mcp.core.config import PolarionConfig
 from polarion_mcp.core.exceptions import (
@@ -591,3 +596,67 @@ class TestConfigWiring:
         with patch("polarion_mcp.core.client.httpx.AsyncHTTPTransport") as spy:
             PolarionClient(config)
         assert spy.call_args.kwargs["verify"] is False
+
+
+class TestHighLevelWiring:
+    """The high-level ``polarion-rest-api-client`` client is exposed and
+    shares the safety transport."""
+
+    def test_high_level_client_present(self) -> None:
+        client = PolarionClient(_config(), write_delay=0, min_interval=0)
+        assert client.hl is not None
+
+    def test_high_level_shares_safety_transport(self) -> None:
+        client = PolarionClient(_config(), write_delay=0, min_interval=0)
+        httpx_client = client.hl.client.get_async_httpx_client()
+        transport = httpx_client._transport
+        assert transport is client._transport
+
+    def test_project_returns_project_client(self) -> None:
+        client = PolarionClient(_config(), write_delay=0, min_interval=0)
+        project_client = client.project("MYPROJ")
+        assert hasattr(project_client, "work_items")
+        assert hasattr(project_client, "documents")
+        assert hasattr(project_client, "test_runs")
+
+
+class TestTranslateLibraryErrors:
+    """``translate_library_errors`` maps library exceptions to MCP ones."""
+
+    def test_404_maps_to_not_found(self) -> None:
+        with (
+            pytest.raises(PolarionNotFoundError) as excinfo,
+            translate_library_errors(),
+        ):
+            raise PolarionApiException(404, ("404", "WI not found", "/data"))
+        assert excinfo.value.status_code == 404
+        assert "WI not found" in excinfo.value.message
+
+    def test_400_maps_to_generic_error(self) -> None:
+        with (
+            pytest.raises(PolarionError) as excinfo,
+            translate_library_errors(),
+        ):
+            raise PolarionApiException(400, ("400", "Bad body", "/data"))
+        assert excinfo.value.status_code == 400
+        assert not isinstance(excinfo.value, (PolarionAuthError, PolarionNotFoundError))
+
+    def test_401_unparsed_maps_to_auth(self) -> None:
+        with (
+            pytest.raises(PolarionAuthError) as excinfo,
+            translate_library_errors(),
+        ):
+            raise PolarionApiUnexpectedException(401, b"<html>nope</html>")
+        assert excinfo.value.status_code == 401
+
+    def test_403_unparsed_maps_to_auth(self) -> None:
+        with pytest.raises(PolarionAuthError), translate_library_errors():
+            raise PolarionApiUnexpectedException(403, b"Forbidden")
+
+    def test_409_maps_to_generic_error(self) -> None:
+        with (
+            pytest.raises(PolarionError) as excinfo,
+            translate_library_errors(),
+        ):
+            raise PolarionApiException(409, ("409", "Conflict", "/x"))
+        assert excinfo.value.status_code == 409

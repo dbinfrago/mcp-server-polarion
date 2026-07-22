@@ -22,9 +22,18 @@ import json
 import logging
 import re
 import types
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Final, TypeVar
 
 import httpx
+from polarion_rest_api_client import PolarionClient as _HighLevelClient
+from polarion_rest_api_client import ProjectClient
+from polarion_rest_api_client.errors import (
+    PolarionApiBaseException,
+    PolarionApiException,
+    PolarionApiUnexpectedException,
+)
 from polarion_rest_api_client.open_api_client.client import AuthenticatedClient
 from polarion_rest_api_client.open_api_client.types import Response
 
@@ -203,6 +212,21 @@ class PolarionClient:
             },
             httpx_args={"transport": self._transport},
         )
+        # High-level client shares the same safety transport (pacing, retry,
+        # post-write delay) via httpx_args; tools reach it through .project().
+        self.hl: _HighLevelClient = _HighLevelClient(
+            polarion_api_endpoint=self.base_url,
+            polarion_access_token=config.polarion_token,
+            verify_ssl=config.polarion_verify_ssl,
+            httpx_args={"transport": self._transport},
+        )
+
+    def project(self, project_id: str) -> ProjectClient:
+        """High-level per-project client (work_items, documents, test_runs,
+        links, comments, ...). ``delete_status`` left unset so no delete tool
+        can ever soft-delete (AGENTS.md forbids deletion capability).
+        """
+        return self.hl.generate_project_client(project_id)
 
     async def __aenter__(self) -> PolarionClient:
         return self
@@ -222,9 +246,12 @@ class PolarionClient:
         return client.is_closed
 
     async def close(self) -> None:
-        """Close underlying ``httpx.AsyncClient``."""
-        client = self.api.get_async_httpx_client()
-        await client.aclose()
+        """Close both httpx clients (low-level ``.api`` and high-level ``.hl``);
+        they wrap separate ``httpx.AsyncClient`` instances over the shared
+        safety transport.
+        """
+        await self.api.get_async_httpx_client().aclose()
+        await self.hl.client.get_async_httpx_client().aclose()
 
     def unwrap(self, response: Response[T]) -> T:
         """Return the typed ``parsed`` model, mapping non-2xx to ``PolarionError``.
@@ -308,3 +335,55 @@ def _decode_error_detail(content: bytes) -> str:
         return _extract_json_api_detail(json.loads(content))
     except (ValueError, UnicodeDecodeError):
         return _sanitize_error_text(content.decode("utf-8", errors="replace"))
+
+
+def _library_error_status(exc: PolarionApiBaseException) -> int:
+    """HTTP status from a library API exception; both ``PolarionApiException``
+    and ``PolarionApiUnexpectedException`` carry it as ``args[0]``.
+    """
+    args = exc.args
+    if args and isinstance(args[0], int):
+        return args[0]
+    return 0
+
+
+def _library_error_detail(exc: PolarionApiBaseException) -> str:
+    """Human-readable detail from a library API exception.
+
+    ``PolarionApiException`` carries ``(status, *(status, detail, pointer))``
+    tuples; ``PolarionApiUnexpectedException`` carries ``(status, content)``.
+    """
+    if isinstance(exc, PolarionApiException):
+        details = [
+            str(part[1])
+            for part in exc.args[1:]
+            if isinstance(part, tuple) and len(part) > 1 and part[1]
+        ]
+        text = "; ".join(details)
+        if text:
+            return text[:_MAX_ERROR_DETAIL_LEN]
+    if isinstance(exc, PolarionApiUnexpectedException) and len(exc.args) > 1:
+        body = exc.args[1]
+        if isinstance(body, bytes):
+            return _decode_error_detail(body)
+    return str(exc)[:_MAX_ERROR_DETAIL_LEN]
+
+
+@contextmanager
+def translate_library_errors() -> Iterator[None]:
+    """Map high-level ``polarion-rest-api-client`` exceptions to the MCP
+    ``PolarionError`` hierarchy so tools keep using ``translate_polarion_errors``
+    unchanged: 401/403 -> ``PolarionAuthError``, 404 -> ``PolarionNotFoundError``,
+    else -> ``PolarionError``.
+    """
+    try:
+        yield
+    except PolarionApiBaseException as exc:
+        status = _library_error_status(exc)
+        detail = _library_error_detail(exc)
+        message = f"Polarion API error {status}: {detail}"
+        if status in {_HTTP_UNAUTHORIZED, _HTTP_FORBIDDEN}:
+            raise PolarionAuthError(message, status_code=status) from exc
+        if status == _HTTP_NOT_FOUND:
+            raise PolarionNotFoundError(message, status_code=status) from exc
+        raise PolarionError(message, status_code=status) from exc
