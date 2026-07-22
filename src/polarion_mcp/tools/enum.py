@@ -26,17 +26,38 @@ from polarion_mcp.tools._shared.errors import translate_polarion_errors
 from polarion_mcp.tools._shared.helpers import (
     encode_path_segment,
     get_client,
+    safe_str,
 )
 from polarion_mcp.tools._shared.pagination import (
     DEFAULT_PAGE_SIZE,
     make_page,
 )
-from polarion_mcp.tools._shared.parse import as_dict, parse_enum_option
 
 _ENUM_OPTIONS_ENDPOINT = {
     "workitems": get_available_enum_options_for_work_item_type,
     "documents": get_available_enum_options_for_document_type,
 }
+
+
+def _parse_enum_option(entry: dict[str, object]) -> EnumOption:
+    """JSON:API enumeration entry -> ``EnumOption``; non-bool flags coerce to False.
+
+    The high-level ``polarion-rest-api-client`` has no enumerations client, so
+    this endpoint stays raw and this parse stays local (justified remainder).
+    """
+
+    def _bool(key: str) -> bool:
+        value = entry.get(key)
+        return value if isinstance(value, bool) else False
+
+    return EnumOption(
+        id=safe_str(entry.get("id", "")),
+        name=safe_str(entry.get("name", "")),
+        description=safe_str(entry.get("description", "")),
+        default=_bool("default"),
+        hidden=_bool("hidden"),
+        terminal=_bool("terminal"),
+    )
 
 
 async def _list_enum_options(  # noqa: PLR0913
@@ -76,7 +97,7 @@ async def _list_enum_options(  # noqa: PLR0913
     if isinstance(data, list):
         for entry in data:
             if isinstance(entry, dict):
-                items.append(parse_enum_option(as_dict(entry)))
+                items.append(_parse_enum_option({str(k): v for k, v in entry.items()}))
 
     return make_page(items, response, page_number, page_size)
 
