@@ -20,18 +20,12 @@ from polarion_rest_api_client.open_api_client.api.work_items import (
     post_work_items,
 )
 from polarion_rest_api_client.open_api_client.models import (
-    SparseFields,
     WorkitemsListPatchRequest,
     WorkitemsListPostRequest,
 )
 from polarion_rest_api_client.open_api_client.types import UNSET
 from pydantic import Field
 
-from polarion_mcp.core.exceptions import (
-    PolarionAuthError,
-    PolarionError,
-    PolarionNotFoundError,
-)
 from polarion_mcp.models import (
     JsonValue,
     PaginatedResult,
@@ -48,6 +42,7 @@ from polarion_mcp.tools._shared.custom_fields import (
     STANDARD_WORK_ITEM_ATTRIBUTES,
     merge_custom_fields,
 )
+from polarion_mcp.tools._shared.errors import translate_polarion_errors
 from polarion_mcp.tools._shared.fields import (
     MAX_BULK_ITEMS,
     WORK_ITEM_DETAIL_FIELDS,
@@ -79,6 +74,7 @@ from polarion_mcp.tools._shared.parse import (
     parse_work_item_detail,
     parse_work_item_summaries,
 )
+from polarion_mcp.tools._shared.read import get_one, read_page
 from polarion_mcp.utils import (
     html_to_markdown,
     markdown_to_html,
@@ -312,26 +308,19 @@ async def create_work_items(
             payload_preview=payload,
         )
 
-    try:
+    with translate_polarion_errors(
+        action="create work items",
+        not_found=(
+            f"Project '{project_id}' not found. "
+            "Use `list_projects` to discover valid project IDs."
+        ),
+    ):
         result = await post_work_items.asyncio_detailed(
             encode_path_segment(project_id),
             client=client.api,
             body=WorkitemsListPostRequest.from_dict(cast(dict[str, object], payload)),
         )
-        parsed = client.unwrap(result)
-    except PolarionAuthError as exc:
-        raise PermissionError(
-            "Cannot create work items -- check your POLARION_PAT permissions."
-        ) from exc
-    except PolarionNotFoundError as exc:
-        raise ValueError(
-            f"Project '{project_id}' not found. "
-            "Use `list_projects` to discover valid project IDs."
-        ) from exc
-    except PolarionError as exc:
-        raise RuntimeError(f"Failed to create work items: {exc.message}") from exc
-
-    response = parsed.to_dict()
+        response = client.unwrap(result).to_dict()
 
     new_ids = extract_created_short_ids(
         response, expected_count=len(items), list_tool="list_work_items"
@@ -465,7 +454,15 @@ async def update_work_items(  # noqa: PLR0913
             payload_preview=preview,
         )
 
-    try:
+    with translate_polarion_errors(
+        action="update work items",
+        # Race fallback: existence verified above — PATCH 404 = batch changed
+        # under us.
+        not_found=(
+            f"A work item in the batch was not found in project '{project_id}'. "
+            "Use `list_work_items` to discover valid IDs."
+        ),
+    ):
         result = await patch_work_items.asyncio_detailed(
             encode_path_segment(project_id),
             client=client.api,
@@ -474,19 +471,6 @@ async def update_work_items(  # noqa: PLR0913
             change_type_to=change_type_to if change_type_to else UNSET,
         )
         client.check(result)
-    except PolarionAuthError as exc:
-        raise PermissionError(
-            "Cannot update work items -- check your POLARION_PAT permissions."
-        ) from exc
-    except PolarionNotFoundError as exc:
-        # Race fallback: existence verified above — PATCH 404 = batch changed
-        # under us.
-        raise ValueError(
-            f"A work item in the batch was not found in project '{project_id}': "
-            f"{exc.message} Use `list_work_items` to discover valid IDs."
-        ) from exc
-    except PolarionError as exc:
-        raise RuntimeError(f"Failed to update work items: {exc.message}") from exc
 
     return WorkItemsUpdateResult(
         updated=True,
@@ -523,38 +507,29 @@ async def list_work_items(
     For one known id, use get_work_item instead of scanning.
     """
     client = get_client(ctx)
-    fields = SparseFields.from_dict(
-        {
-            "fields[workitems]": WORK_ITEM_LIST_FIELDS,
-            # fields[users]=name trims the author resolve payload.
-            "fields[users]": "name",
-        }
-    )
-    try:
-        result = await get_work_items_endpoint.asyncio_detailed(
-            encode_path_segment(project_id),
-            client=client.api,
-            fields=fields,
-            # include author resolve display name.
-            include="author",
-            pagesize=page_size,
-            pagenumber=page_number,
-            query=query if query is not None else UNSET,
-        )
-        parsed = client.unwrap(result)
-    except PolarionNotFoundError as exc:
-        raise ValueError(
+    with translate_polarion_errors(
+        action="list work items",
+        not_found=(
             f"Project '{project_id}' not found. "
             "Use `list_projects` to discover valid project IDs."
-        ) from exc
-    except PolarionAuthError as exc:
-        raise PermissionError(
-            "Cannot list work items -- check your POLARION_PAT permissions."
-        ) from exc
-    except PolarionError as exc:
-        raise RuntimeError(f"Failed to list work items: {exc.message}") from exc
+        ),
+    ):
+        response = await read_page(
+            client,
+            get_work_items_endpoint.asyncio_detailed,
+            encode_path_segment(project_id),
+            fields={
+                "fields[workitems]": WORK_ITEM_LIST_FIELDS,
+                # fields[users]=name trims the author resolve payload.
+                "fields[users]": "name",
+            },
+            # include author resolve display name.
+            include="author",
+            page_size=page_size,
+            page_number=page_number,
+            query=query,
+        )
 
-    response = parsed.to_dict()
     data = response.get("data", [])
     items = parse_work_item_summaries(data, parse_included_user_name_map(response))
 
@@ -582,37 +557,27 @@ async def get_work_item(
     a blanked (flag=False) body.
     """
     client = get_client(ctx)
-    fields = SparseFields.from_dict(
-        {
-            "fields[workitems]": WORK_ITEM_DETAIL_FIELDS,
-            "fields[users]": "name",
-        }
-    )
-    try:
-        result = await get_work_item_endpoint.asyncio_detailed(
-            encode_path_segment(project_id),
-            encode_path_segment(work_item_id),
-            client=client.api,
-            fields=fields,
-            include="assignee,author",
-        )
-        parsed = client.unwrap(result)
-    except PolarionNotFoundError as exc:
-        raise ValueError(
+    with translate_polarion_errors(
+        action="access work item",
+        not_found=(
             f"Work item '{work_item_id}' not found in project "
             f"'{project_id}'. "
             "Use `list_work_items` to discover valid IDs."
-        ) from exc
-    except PolarionAuthError as exc:
-        raise PermissionError(
-            "Cannot access work item -- check your POLARION_PAT permissions."
-        ) from exc
-    except PolarionError as exc:
-        raise RuntimeError(
-            f"Failed to get work item '{work_item_id}': {exc.message}"
-        ) from exc
+        ),
+        runtime_detail=f"get work item '{work_item_id}'",
+    ):
+        response = await get_one(
+            client,
+            get_work_item_endpoint.asyncio_detailed,
+            encode_path_segment(project_id),
+            encode_path_segment(work_item_id),
+            fields={
+                "fields[workitems]": WORK_ITEM_DETAIL_FIELDS,
+                "fields[users]": "name",
+            },
+            include="assignee,author",
+        )
 
-    response = parsed.to_dict()
     data = as_dict(response.get("data"))
 
     detail = parse_work_item_detail(

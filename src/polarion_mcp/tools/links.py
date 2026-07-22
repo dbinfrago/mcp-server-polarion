@@ -20,16 +20,10 @@ from polarion_rest_api_client.open_api_client.models import (
     LinkedworkitemsListDeleteRequest,
     LinkedworkitemsListPostRequest,
     LinkedworkitemsSinglePatchRequest,
-    SparseFields,
 )
 from pydantic import Field
 
 from polarion_mcp.core.client import PolarionClient
-from polarion_mcp.core.exceptions import (
-    PolarionAuthError,
-    PolarionError,
-    PolarionNotFoundError,
-)
 from polarion_mcp.models import (
     JsonValue,
     PaginatedResult,
@@ -42,6 +36,7 @@ from polarion_mcp.models import (
     WorkItemLinkUpdateSpec,
 )
 from polarion_mcp.server import mcp
+from polarion_mcp.tools._shared.errors import translate_polarion_errors
 from polarion_mcp.tools._shared.fields import (
     MAX_BULK_ITEMS,
     WORK_ITEM_LIST_FIELDS,
@@ -71,6 +66,7 @@ from polarion_mcp.tools._shared.parse import (
     split_module_id,
     summary_to_back_link,
 )
+from polarion_mcp.tools._shared.read import read_page
 
 logger = logging.getLogger("polarion_mcp.tools.links")
 
@@ -242,37 +238,28 @@ async def _get_forward_link_page(
     page_number: int,
 ) -> PaginatedResult[WorkItemLink]:
     """Fetch one page of forward (outgoing) links."""
-    fields = SparseFields.from_dict(
-        {
-            "fields[linkedworkitems]": "@all",
-            "fields[workitems]": WORK_ITEM_LIST_FIELDS,
-        }
-    )
-    try:
-        result = await get_linked_work_items.asyncio_detailed(
-            encode_path_segment(project_id),
-            encode_path_segment(work_item_id),
-            client=client.api,
-            fields=fields,
-            include="workItem",
-            pagesize=page_size,
-            pagenumber=page_number,
-        )
-        response = client.unwrap(result).to_dict()
-    except PolarionNotFoundError as exc:
-        raise ValueError(
+    with translate_polarion_errors(
+        action="access linked work items",
+        not_found=(
             f"Work item '{work_item_id}' not found in project "
             f"'{project_id}'. "
             "Use `list_work_items` to discover valid IDs."
-        ) from exc
-    except PolarionAuthError as exc:
-        raise PermissionError(
-            "Cannot access linked work items -- check your POLARION_PAT permissions."
-        ) from exc
-    except PolarionError as exc:
-        raise RuntimeError(
-            f"Failed to get linked work items for '{work_item_id}': {exc.message}"
-        ) from exc
+        ),
+        runtime_detail=f"get linked work items for '{work_item_id}'",
+    ):
+        response = await read_page(
+            client,
+            get_linked_work_items.asyncio_detailed,
+            encode_path_segment(project_id),
+            encode_path_segment(work_item_id),
+            fields={
+                "fields[linkedworkitems]": "@all",
+                "fields[workitems]": WORK_ITEM_LIST_FIELDS,
+            },
+            include="workItem",
+            page_size=page_size,
+            page_number=page_number,
+        )
 
     items = _parse_work_item_links(response, direction="forward")
 
@@ -289,30 +276,24 @@ async def _get_back_link_page(
 ) -> PaginatedResult[WorkItemLink]:
     """Fetch one page of back (incoming) links via Lucene query."""
     validate_work_item_id_for_lucene(work_item_id)
-    try:
-        result = await get_work_items.asyncio_detailed(
-            encode_path_segment(project_id),
-            client=client.api,
-            fields=SparseFields.from_dict({"fields[workitems]": WORK_ITEM_LIST_FIELDS}),
-            query=f"linkedWorkItems:{work_item_id}",
-            pagesize=page_size,
-            pagenumber=page_number,
-        )
-        response = client.unwrap(result).to_dict()
-    except PolarionNotFoundError as exc:
-        raise ValueError(
+    with translate_polarion_errors(
+        action="access linked work items",
+        not_found=(
             f"Work item '{work_item_id}' not found in project "
             f"'{project_id}'. "
             "Use `list_work_items` to discover valid IDs."
-        ) from exc
-    except PolarionAuthError as exc:
-        raise PermissionError(
-            "Cannot access linked work items -- check your POLARION_PAT permissions."
-        ) from exc
-    except PolarionError as exc:
-        raise RuntimeError(
-            f"Backlink query failed for work item '{work_item_id}': {exc.message}"
-        ) from exc
+        ),
+        runtime_detail=f"Backlink query failed for work item '{work_item_id}'",
+    ):
+        response = await read_page(
+            client,
+            get_work_items.asyncio_detailed,
+            encode_path_segment(project_id),
+            fields={"fields[workitems]": WORK_ITEM_LIST_FIELDS},
+            query=f"linkedWorkItems:{work_item_id}",
+            page_size=page_size,
+            page_number=page_number,
+        )
 
     summaries = parse_work_item_summaries(response.get("data", []))
     items = [summary_to_back_link(s) for s in summaries]
@@ -415,7 +396,13 @@ async def create_work_item_links(
             payload_preview=payload,
         )
 
-    try:
+    with translate_polarion_errors(
+        action="create work item links",
+        not_found=(
+            f"Work item '{work_item_id}' not found in project '{project_id}'. "
+            "Use `list_work_items` to discover valid IDs."
+        ),
+    ):
         result = await post_linked_work_items.asyncio_detailed(
             encode_path_segment(project_id),
             encode_path_segment(work_item_id),
@@ -425,17 +412,6 @@ async def create_work_item_links(
             ),
         )
         response = client.unwrap(result).to_dict()
-    except PolarionAuthError as exc:
-        raise PermissionError(
-            "Cannot create work item links -- check your POLARION_PAT permissions."
-        ) from exc
-    except PolarionNotFoundError as exc:
-        raise ValueError(
-            f"Work item '{work_item_id}' not found in project '{project_id}'. "
-            "Use `list_work_items` to discover valid IDs."
-        ) from exc
-    except PolarionError as exc:
-        raise RuntimeError(f"Failed to create work item links: {exc.message}") from exc
 
     # Composite link ids verbatim = path ids for later PATCH / DELETE.
     link_ids = extract_created_full_ids(
@@ -508,7 +484,15 @@ async def delete_work_item_links(
             payload_preview=payload,
         )
 
-    try:
+    with translate_polarion_errors(
+        action="delete work item links",
+        not_found=(
+            f"Source work item '{work_item_id}' not found in project "
+            f"'{project_id}'. A nonexistent link target is ignored silently, so "
+            f"this means the source work item itself is absent -- use "
+            f"`list_work_items` to find valid ids."
+        ),
+    ):
         result = await delete_linked_work_items.asyncio_detailed(
             encode_path_segment(project_id),
             encode_path_segment(work_item_id),
@@ -518,19 +502,6 @@ async def delete_work_item_links(
             ),
         )
         client.check(result)
-    except PolarionAuthError as exc:
-        raise PermissionError(
-            "Cannot delete work item links -- check your POLARION_PAT permissions."
-        ) from exc
-    except PolarionNotFoundError as exc:
-        raise ValueError(
-            f"Source work item '{work_item_id}' not found in project "
-            f"'{project_id}'. A nonexistent link target is ignored silently, so "
-            f"this means the source work item itself is absent -- use "
-            f"`list_work_items` to find valid ids."
-        ) from exc
-    except PolarionError as exc:
-        raise RuntimeError(f"Failed to delete work item links: {exc.message}") from exc
 
     return WorkItemLinksDeleteResult(
         deleted=True,
@@ -617,7 +588,14 @@ async def update_work_item_link(  # noqa: PLR0913
         )
 
     client = get_client(ctx)
-    try:
+    with translate_polarion_errors(
+        action="update work item link",
+        not_found=(
+            f"Link '{link_id}' not found -- check role/target via "
+            f"`list_work_item_links`."
+        ),
+        runtime_detail=f"update work item link '{link_id}'",
+    ):
         result = await patch_linked_work_item.asyncio_detailed(
             encode_path_segment(project_id),
             encode_path_segment(work_item_id),
@@ -630,19 +608,6 @@ async def update_work_item_link(  # noqa: PLR0913
             ),
         )
         client.check(result)
-    except PolarionAuthError as exc:
-        raise PermissionError(
-            "Cannot update work item link -- check your POLARION_PAT permissions."
-        ) from exc
-    except PolarionNotFoundError as exc:
-        raise ValueError(
-            f"Link '{link_id}' not found -- check role/target via "
-            f"`list_work_item_links`."
-        ) from exc
-    except PolarionError as exc:
-        raise RuntimeError(
-            f"Failed to update work item link '{link_id}': {exc.message}"
-        ) from exc
 
     return WorkItemLinkUpdateResult(
         updated=True,

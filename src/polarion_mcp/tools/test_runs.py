@@ -24,11 +24,6 @@ from polarion_rest_api_client.open_api_client.models import (
 from polarion_rest_api_client.open_api_client.types import UNSET
 from pydantic import Field
 
-from polarion_mcp.core.exceptions import (
-    PolarionAuthError,
-    PolarionError,
-    PolarionNotFoundError,
-)
 from polarion_mcp.models import (
     JsonValue,
     PaginatedResult,
@@ -44,6 +39,7 @@ from polarion_mcp.tools._shared.custom_fields import (
     STANDARD_TEST_RUN_ATTRIBUTES,
     merge_custom_fields,
 )
+from polarion_mcp.tools._shared.errors import translate_polarion_errors
 from polarion_mcp.tools._shared.fields import (
     MAX_BULK_ITEMS,
     TEST_RUN_DETAIL_FIELDS,
@@ -71,6 +67,7 @@ from polarion_mcp.tools._shared.parse import (
     parse_test_run_detail,
     parse_test_run_summaries,
 )
+from polarion_mcp.tools._shared.read import get_one
 
 
 def _build_test_run_resource(
@@ -177,24 +174,19 @@ async def create_test_runs(
             payload_preview=payload,
         )
 
-    try:
+    with translate_polarion_errors(
+        action="create test runs",
+        not_found=(
+            f"Project '{project_id}' not found. "
+            "Use `list_projects` to discover valid project IDs."
+        ),
+    ):
         result = await post_test_runs.asyncio_detailed(
             encode_path_segment(project_id),
             client=client.api,
             body=TestrunsListPostRequest.from_dict(cast(dict[str, object], payload)),
         )
         response = client.unwrap(result).to_dict()
-    except PolarionAuthError as exc:
-        raise PermissionError(
-            "Cannot create test runs -- check your POLARION_PAT permissions."
-        ) from exc
-    except PolarionNotFoundError as exc:
-        raise ValueError(
-            f"Project '{project_id}' not found. "
-            "Use `list_projects` to discover valid project IDs."
-        ) from exc
-    except PolarionError as exc:
-        raise RuntimeError(f"Failed to create test runs: {exc.message}") from exc
 
     new_ids = extract_created_short_ids(
         response, expected_count=len(items), list_tool="list_test_runs"
@@ -302,24 +294,19 @@ async def update_test_runs(
             payload_preview=payload,
         )
 
-    try:
+    with translate_polarion_errors(
+        action="update test runs",
+        not_found=(
+            f"A test run in the batch was not found in project '{project_id}'. "
+            "Use `list_test_runs` to discover valid IDs."
+        ),
+    ):
         result = await patch_test_runs.asyncio_detailed(
             encode_path_segment(project_id),
             client=client.api,
             body=TestrunsListPatchRequest.from_dict(cast(dict[str, object], payload)),
         )
         client.check(result)
-    except PolarionAuthError as exc:
-        raise PermissionError(
-            "Cannot update test runs -- check your POLARION_PAT permissions."
-        ) from exc
-    except PolarionNotFoundError as exc:
-        raise ValueError(
-            f"A test run in the batch was not found in project '{project_id}': "
-            f"{exc.message} Use `list_test_runs` to discover valid IDs."
-        ) from exc
-    except PolarionError as exc:
-        raise RuntimeError(f"Failed to update test runs: {exc.message}") from exc
 
     return TestRunsUpdateResult(
         updated=True,
@@ -366,7 +353,13 @@ async def list_test_runs(  # noqa: PLR0913
             "fields[users]": "name",
         }
     )
-    try:
+    with translate_polarion_errors(
+        action="list test runs",
+        not_found=(
+            f"Project '{project_id}' not found. "
+            "Use `list_projects` to discover valid project IDs."
+        ),
+    ):
         result = await get_test_runs.asyncio_detailed(
             encode_path_segment(project_id),
             client=client.api,
@@ -378,17 +371,6 @@ async def list_test_runs(  # noqa: PLR0913
             pagenumber=page_number,
         )
         response = client.unwrap(result).to_dict()
-    except PolarionNotFoundError as exc:
-        raise ValueError(
-            f"Project '{project_id}' not found. "
-            "Use `list_projects` to discover valid project IDs."
-        ) from exc
-    except PolarionAuthError as exc:
-        raise PermissionError(
-            "Cannot list test runs -- check your POLARION_PAT permissions."
-        ) from exc
-    except PolarionError as exc:
-        raise RuntimeError(f"Failed to list test runs: {exc.message}") from exc
 
     items = parse_test_run_summaries(response)
 
@@ -418,33 +400,25 @@ async def get_test_run(
     is true. Never feed back a blanked (flag=False) body.
     """
     client = get_client(ctx)
-    try:
-        result = await get_test_run_endpoint.asyncio_detailed(
-            encode_path_segment(project_id),
-            encode_path_segment(test_run_id),
-            client=client.api,
-            fields=SparseFields.from_dict(
-                {
-                    "fields[testruns]": TEST_RUN_DETAIL_FIELDS,
-                    "fields[users]": "name",
-                }
-            ),
-            include="author",
-        )
-        response = client.unwrap(result).to_dict()
-    except PolarionNotFoundError as exc:
-        raise ValueError(
+    with translate_polarion_errors(
+        action="access test run",
+        not_found=(
             f"Test run '{test_run_id}' not found in project '{project_id}'. "
             "Use `list_test_runs` to discover valid IDs."
-        ) from exc
-    except PolarionAuthError as exc:
-        raise PermissionError(
-            "Cannot access test run -- check your POLARION_PAT permissions."
-        ) from exc
-    except PolarionError as exc:
-        raise RuntimeError(
-            f"Failed to get test run '{test_run_id}': {exc.message}"
-        ) from exc
+        ),
+        runtime_detail=f"get test run '{test_run_id}'",
+    ):
+        response = await get_one(
+            client,
+            get_test_run_endpoint.asyncio_detailed,
+            encode_path_segment(project_id),
+            encode_path_segment(test_run_id),
+            fields={
+                "fields[testruns]": TEST_RUN_DETAIL_FIELDS,
+                "fields[users]": "name",
+            },
+            include="author",
+        )
 
     data = as_dict(response.get("data"))
 

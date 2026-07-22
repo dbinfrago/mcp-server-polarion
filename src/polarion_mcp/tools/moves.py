@@ -18,16 +18,12 @@ from polarion_rest_api_client.open_api_client.models import (
 )
 from pydantic import Field
 
-from polarion_mcp.core.exceptions import (
-    PolarionAuthError,
-    PolarionError,
-    PolarionNotFoundError,
-)
 from polarion_mcp.models import (
     JsonValue,
     WorkItemMoveResult,
 )
 from polarion_mcp.server import mcp
+from polarion_mcp.tools._shared.errors import translate_polarion_errors
 from polarion_mcp.tools._shared.helpers import (
     encode_path_segment,
     get_client,
@@ -141,7 +137,16 @@ async def move_work_item_to_document(  # noqa: PLR0913
         )
 
     client = get_client(ctx)
-    try:
+    with translate_polarion_errors(
+        action="move work item",
+        not_found=(
+            f"Work item '{work_item_id}' (project '{project_id}') or "
+            f"target document '{target_document_name}' (space "
+            f"'{target_space_id}') or referenced part not found. "
+            "Verify with `get_work_item`, `list_documents`, and "
+            "`read_document_parts`."
+        ),
+    ):
         result = await move_to_document.asyncio_detailed(
             encode_path_segment(project_id),
             encode_path_segment(work_item_id),
@@ -151,20 +156,6 @@ async def move_work_item_to_document(  # noqa: PLR0913
             ),
         )
         client.check(result)
-    except PolarionAuthError as exc:
-        raise PermissionError(
-            "Cannot move work item -- check your POLARION_PAT permissions."
-        ) from exc
-    except PolarionNotFoundError as exc:
-        raise ValueError(
-            f"Work item '{work_item_id}' (project '{project_id}') or "
-            f"target document '{target_document_name}' (space "
-            f"'{target_space_id}') or referenced part not found. "
-            "Verify with `get_work_item`, `list_documents`, and "
-            "`read_document_parts`."
-        ) from exc
-    except PolarionError as exc:
-        raise RuntimeError(f"Failed to move work item: {exc.message}") from exc
 
     return WorkItemMoveResult(
         moved=True,
@@ -211,7 +202,13 @@ async def move_work_item_from_document(
         )
 
     client = get_client(ctx)
-    try:
+    with translate_polarion_errors(
+        action="detach work item",
+        not_found=(
+            f"Work item '{work_item_id}' in project '{project_id}' not found. "
+            "Use `list_work_items` to discover valid IDs."
+        ),
+    ):
         # moveFromDocument take no body.
         result = await move_from_document.asyncio_detailed(
             encode_path_segment(project_id),
@@ -219,17 +216,6 @@ async def move_work_item_from_document(
             client=client.api,
         )
         client.check(result)
-    except PolarionAuthError as exc:
-        raise PermissionError(
-            "Cannot detach work item -- check your POLARION_PAT permissions."
-        ) from exc
-    except PolarionNotFoundError as exc:
-        raise ValueError(
-            f"Work item '{work_item_id}' in project '{project_id}' not found. "
-            "Use `list_work_items` to discover valid IDs."
-        ) from exc
-    except PolarionError as exc:
-        raise RuntimeError(f"Failed to detach work item: {exc.message}") from exc
 
     return WorkItemMoveResult(
         moved=True,

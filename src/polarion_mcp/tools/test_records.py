@@ -24,11 +24,7 @@ from polarion_rest_api_client.open_api_client.models import (
 from polarion_rest_api_client.open_api_client.types import UNSET
 from pydantic import Field
 
-from polarion_mcp.core.exceptions import (
-    PolarionAuthError,
-    PolarionError,
-    PolarionNotFoundError,
-)
+from polarion_mcp.core.exceptions import PolarionAuthError
 from polarion_mcp.models import (
     JsonValue,
     PaginatedResult,
@@ -40,6 +36,7 @@ from polarion_mcp.models import (
     TestRecordUpdateSpec,
 )
 from polarion_mcp.server import mcp
+from polarion_mcp.tools._shared.errors import translate_polarion_errors
 from polarion_mcp.tools._shared.fields import (
     MAX_BULK_ITEMS,
     TEST_RECORD_DETAIL_FIELDS,
@@ -68,6 +65,7 @@ from polarion_mcp.tools._shared.parse import (
     parse_test_record_summaries,
     split_test_case_id,
 )
+from polarion_mcp.tools._shared.read import get_one
 
 
 def _build_test_record_resource(
@@ -191,7 +189,13 @@ async def create_test_records(
             payload_preview=payload,
         )
 
-    try:
+    with translate_polarion_errors(
+        action="create test records",
+        not_found=(
+            f"Test run '{test_run_id}' or project '{project_id}' not found. "
+            "Use `list_test_runs` (or `list_projects`) to discover valid IDs."
+        ),
+    ):
         result = await post_test_records.asyncio_detailed(
             encode_path_segment(project_id),
             encode_path_segment(test_run_id),
@@ -199,17 +203,6 @@ async def create_test_records(
             body=TestrecordsListPostRequest.from_dict(cast(dict[str, object], payload)),
         )
         response = client.unwrap(result).to_dict()
-    except PolarionAuthError as exc:
-        raise PermissionError(
-            "Cannot create test records -- check your POLARION_PAT permissions."
-        ) from exc
-    except PolarionNotFoundError as exc:
-        raise ValueError(
-            f"Test run '{test_run_id}' or project '{project_id}' not found. "
-            "Use `list_test_runs` (or `list_projects`) to discover valid IDs."
-        ) from exc
-    except PolarionError as exc:
-        raise RuntimeError(f"Failed to create test records: {exc.message}") from exc
 
     new_ids = extract_created_full_ids(
         response, expected_count=len(items), list_tool="list_test_records"
@@ -357,27 +350,28 @@ async def update_test_records(
             payload_preview=payload,
         )
 
-    try:
-        result = await patch_test_records.asyncio_detailed(
-            encode_path_segment(project_id),
-            encode_path_segment(test_run_id),
-            client=client.api,
-            body=TestrecordsListPatchRequest.from_dict(
-                cast(dict[str, object], payload)
-            ),
-        )
-        client.check(result)
-    except PolarionAuthError as exc:
-        # Surface Polarion detail whole: e-signature-configured run types 403
-        # record writes with portal-only remedy — token hint alone mislead.
-        raise PermissionError(f"Cannot update test records -- {exc.message}") from exc
-    except PolarionNotFoundError as exc:
-        raise ValueError(
+    with translate_polarion_errors(
+        action="update test records",
+        not_found=(
             f"Test run '{test_run_id}' not found in project '{project_id}'. "
             "Use `list_test_runs` to discover valid IDs."
-        ) from exc
-    except PolarionError as exc:
-        raise RuntimeError(f"Failed to update test records: {exc.message}") from exc
+        ),
+    ):
+        try:
+            result = await patch_test_records.asyncio_detailed(
+                encode_path_segment(project_id),
+                encode_path_segment(test_run_id),
+                client=client.api,
+                body=TestrecordsListPatchRequest.from_dict(
+                    cast(dict[str, object], payload)
+                ),
+            )
+            client.check(result)
+        except PolarionAuthError as exc:
+            # E-signature-configured run types 403 with a portal-only remedy.
+            raise PermissionError(
+                f"Cannot update test records -- {exc.message}"
+            ) from exc
 
     return TestRecordsUpdateResult(
         updated=True,
@@ -418,7 +412,13 @@ async def list_test_records(  # noqa: PLR0913
             "fields[users]": "name",
         }
     )
-    try:
+    with translate_polarion_errors(
+        action="list test records",
+        not_found=(
+            f"Test run '{test_run_id}' not found in project '{project_id}'. "
+            "Use `list_test_runs` to discover valid IDs."
+        ),
+    ):
         api_result = await get_test_records.asyncio_detailed(
             encode_path_segment(project_id),
             encode_path_segment(test_run_id),
@@ -430,17 +430,6 @@ async def list_test_records(  # noqa: PLR0913
             pagenumber=page_number,
         )
         response = client.unwrap(api_result).to_dict()
-    except PolarionNotFoundError as exc:
-        raise ValueError(
-            f"Test run '{test_run_id}' not found in project '{project_id}'. "
-            "Use `list_test_runs` to discover valid IDs."
-        ) from exc
-    except PolarionAuthError as exc:
-        raise PermissionError(
-            "Cannot list test records -- check your POLARION_PAT permissions."
-        ) from exc
-    except PolarionError as exc:
-        raise RuntimeError(f"Failed to list test records: {exc.message}") from exc
 
     items = parse_test_record_summaries(response)
 
@@ -477,36 +466,29 @@ async def get_test_record(
     tc_project, tc_id = split_test_case_id(test_case_id)
 
     client = get_client(ctx)
-    fields = SparseFields.from_dict(
-        {
-            "fields[testrecords]": TEST_RECORD_DETAIL_FIELDS,
-            "fields[users]": "name",
-        }
-    )
-    try:
-        result = await get_test_record_endpoint.asyncio_detailed(
+    with translate_polarion_errors(
+        action="access test record",
+        not_found=(
+            f"Test record for case '{test_case_id}' iteration {iteration} not "
+            f"found in test run '{test_run_id}' (project '{project_id}'). "
+            "Use `list_test_records` to discover valid coordinates."
+        ),
+        runtime_detail="get test record",
+    ):
+        response = await get_one(
+            client,
+            get_test_record_endpoint.asyncio_detailed,
             encode_path_segment(project_id),
             encode_path_segment(test_run_id),
             encode_path_segment(tc_project),
             encode_path_segment(tc_id),
             encode_path_segment(str(iteration)),
-            client=client.api,
-            fields=fields,
+            fields={
+                "fields[testrecords]": TEST_RECORD_DETAIL_FIELDS,
+                "fields[users]": "name",
+            },
             include="executedBy",
         )
-        response = client.unwrap(result).to_dict()
-    except PolarionNotFoundError as exc:
-        raise ValueError(
-            f"Test record for case '{test_case_id}' iteration {iteration} not "
-            f"found in test run '{test_run_id}' (project '{project_id}'). "
-            "Use `list_test_records` to discover valid coordinates."
-        ) from exc
-    except PolarionAuthError as exc:
-        raise PermissionError(
-            "Cannot access test record -- check your POLARION_PAT permissions."
-        ) from exc
-    except PolarionError as exc:
-        raise RuntimeError(f"Failed to get test record: {exc.message}") from exc
 
     data = as_dict(response.get("data"))
 

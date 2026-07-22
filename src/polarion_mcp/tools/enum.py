@@ -20,13 +20,9 @@ from polarion_rest_api_client.open_api_client.api.work_items import (
 )
 from pydantic import Field
 
-from polarion_mcp.core.exceptions import (
-    PolarionAuthError,
-    PolarionError,
-    PolarionNotFoundError,
-)
 from polarion_mcp.models import EnumOption, PaginatedResult
 from polarion_mcp.server import mcp
+from polarion_mcp.tools._shared.errors import translate_polarion_errors
 from polarion_mcp.tools._shared.helpers import (
     encode_path_segment,
     get_client,
@@ -56,7 +52,15 @@ async def _list_enum_options(  # noqa: PLR0913
 ) -> PaginatedResult[EnumOption]:
     client = get_client(ctx)
     endpoint = _ENUM_OPTIONS_ENDPOINT[resource]
-    try:
+    with translate_polarion_errors(
+        action=f"list {type_label} enum options",
+        not_found=(
+            f"No enum options for field '{field_id}' on {type_label} type "
+            f"'{type_id}' in project '{project_id}' -- field unknown or not "
+            f"enum-typed."
+        ),
+        runtime_detail=f"list enum options for field '{field_id}'",
+    ):
         result = await endpoint.asyncio_detailed(
             encode_path_segment(project_id),
             encode_path_segment(field_id),
@@ -66,21 +70,6 @@ async def _list_enum_options(  # noqa: PLR0913
             pagenumber=page_number,
         )
         response = client.unwrap(result).to_dict()
-    except PolarionNotFoundError as exc:
-        raise ValueError(
-            f"No enum options for field '{field_id}' on {type_label} type "
-            f"'{type_id}' in project '{project_id}' -- field unknown or not "
-            f"enum-typed."
-        ) from exc
-    except PolarionAuthError as exc:
-        raise PermissionError(
-            f"Cannot list {type_label} enum options"
-            " -- check your POLARION_PAT permissions."
-        ) from exc
-    except PolarionError as exc:
-        raise RuntimeError(
-            f"Failed to list enum options for field '{field_id}': {exc.message}"
-        ) from exc
 
     data = response.get("data", [])
     items: list[EnumOption] = []

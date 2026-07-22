@@ -9,19 +9,14 @@ import logging
 
 from fastmcp import Context
 from polarion_rest_api_client.open_api_client.api.projects import get_projects
-from polarion_rest_api_client.open_api_client.models.sparse_fields import SparseFields
-from polarion_rest_api_client.open_api_client.types import UNSET
 from pydantic import Field
 
-from polarion_mcp.core.exceptions import (
-    PolarionAuthError,
-    PolarionError,
-)
 from polarion_mcp.models import (
     PaginatedResult,
     ProjectSummary,
 )
 from polarion_mcp.server import mcp
+from polarion_mcp.tools._shared.errors import translate_polarion_errors
 from polarion_mcp.tools._shared.helpers import (
     get_client,
     safe_str,
@@ -31,6 +26,7 @@ from polarion_mcp.tools._shared.pagination import (
     make_page,
 )
 from polarion_mcp.tools._shared.parse import as_dict
+from polarion_mcp.tools._shared.read import read_page
 
 logger = logging.getLogger("polarion_mcp.tools.projects")
 
@@ -57,24 +53,16 @@ async def list_projects(
     rejected.
     """
     client = get_client(ctx)
-    fields = SparseFields.from_dict({"fields[projects]": "id,name,active"})
-    try:
-        result = await get_projects.asyncio_detailed(
-            client=client.api,
-            fields=fields,
-            pagesize=page_size,
-            pagenumber=page_number,
-            query=query if query is not None else UNSET,
+    with translate_polarion_errors(action="list projects"):
+        response = await read_page(
+            client,
+            get_projects.asyncio_detailed,
+            fields={"fields[projects]": "id,name,active"},
+            page_size=page_size,
+            page_number=page_number,
+            query=query,
         )
-        parsed = client.unwrap(result)
-    except PolarionAuthError as exc:
-        raise PermissionError(
-            "Cannot list projects -- check your POLARION_PAT permissions."
-        ) from exc
-    except PolarionError as exc:
-        raise RuntimeError(f"Failed to list projects: {exc.message}") from exc
 
-    response = parsed.to_dict()
     data = response.get("data", [])
     items: list[ProjectSummary] = []
     if isinstance(data, list):

@@ -23,17 +23,11 @@ from polarion_rest_api_client.open_api_client.api.work_item_comments import (
 from polarion_rest_api_client.open_api_client.models import (
     DocumentCommentsListPostRequest,
     DocumentCommentsSinglePatchRequest,
-    SparseFields,
     WorkitemCommentsListPostRequest,
     WorkitemCommentsSinglePatchRequest,
 )
 from pydantic import Field
 
-from polarion_mcp.core.exceptions import (
-    PolarionAuthError,
-    PolarionError,
-    PolarionNotFoundError,
-)
 from polarion_mcp.models import (
     Comment,
     CommentsCreateResult,
@@ -44,6 +38,7 @@ from polarion_mcp.models import (
     WorkItemCommentSpec,
 )
 from polarion_mcp.server import mcp
+from polarion_mcp.tools._shared.errors import translate_polarion_errors
 from polarion_mcp.tools._shared.fields import (
     DOCUMENT_COMMENT_LIST_FIELDS,
     WORK_ITEM_COMMENT_LIST_FIELDS,
@@ -61,6 +56,7 @@ from polarion_mcp.tools._shared.parse import (
     extract_created_short_ids,
     parse_comments_page,
 )
+from polarion_mcp.tools._shared.read import read_page
 
 logger = logging.getLogger("polarion_mcp.tools.comments")
 
@@ -216,38 +212,29 @@ async def list_document_comments(  # noqa: PLR0913
     rendering.
     """
     client = get_client(ctx)
-    fields = SparseFields.from_dict(
-        {
-            "fields[document_comments]": DOCUMENT_COMMENT_LIST_FIELDS,
-            "fields[users]": "name",
-        }
-    )
-    try:
-        result = await get_document_comments.asyncio_detailed(
+    with translate_polarion_errors(
+        action="access document comments",
+        not_found=(
+            f"Document '{space_id}/{document_name}' not found in project "
+            f"'{project_id}'. Use `list_documents` to discover valid IDs."
+        ),
+        runtime_detail=f"list comments for '{space_id}/{document_name}'",
+    ):
+        response = await read_page(
+            client,
+            get_document_comments.asyncio_detailed,
             encode_path_segment(project_id),
             encode_path_segment(space_id),
             encode_path_segment(document_name),
-            client=client.api,
-            fields=fields,
+            fields={
+                "fields[document_comments]": DOCUMENT_COMMENT_LIST_FIELDS,
+                "fields[users]": "name",
+            },
             # To-many ``childComments.data`` inlined only when included.
             include="childComments,author",
-            pagesize=page_size,
-            pagenumber=page_number,
+            page_size=page_size,
+            page_number=page_number,
         )
-        response = client.unwrap(result).to_dict()
-    except PolarionNotFoundError as exc:
-        raise ValueError(
-            f"Document '{space_id}/{document_name}' not found in project "
-            f"'{project_id}'. Use `list_documents` to discover valid IDs."
-        ) from exc
-    except PolarionAuthError as exc:
-        raise PermissionError(
-            "Cannot access document comments -- check your POLARION_PAT permissions."
-        ) from exc
-    except PolarionError as exc:
-        raise RuntimeError(
-            f"Failed to list comments for '{space_id}/{document_name}': {exc.message}"
-        ) from exc
 
     return parse_comments_page(response, page_number, page_size)
 
@@ -271,37 +258,28 @@ async def list_work_item_comments(
     rendering.
     """
     client = get_client(ctx)
-    fields = SparseFields.from_dict(
-        {
-            "fields[workitem_comments]": WORK_ITEM_COMMENT_LIST_FIELDS,
-            "fields[users]": "name",
-        }
-    )
-    try:
-        result = await get_comments.asyncio_detailed(
-            encode_path_segment(project_id),
-            encode_path_segment(work_item_id),
-            client=client.api,
-            fields=fields,
-            # To-many ``childComments.data`` inlined only when included.
-            include="childComments,author",
-            pagesize=page_size,
-            pagenumber=page_number,
-        )
-        response = client.unwrap(result).to_dict()
-    except PolarionNotFoundError as exc:
-        raise ValueError(
+    with translate_polarion_errors(
+        action="access work item comments",
+        not_found=(
             f"Work item '{work_item_id}' not found in project '{project_id}'. "
             "Use `list_work_items` to discover valid IDs."
-        ) from exc
-    except PolarionAuthError as exc:
-        raise PermissionError(
-            "Cannot access work item comments -- check your POLARION_PAT permissions."
-        ) from exc
-    except PolarionError as exc:
-        raise RuntimeError(
-            f"Failed to list comments for '{work_item_id}': {exc.message}"
-        ) from exc
+        ),
+        runtime_detail=f"list comments for '{work_item_id}'",
+    ):
+        response = await read_page(
+            client,
+            get_comments.asyncio_detailed,
+            encode_path_segment(project_id),
+            encode_path_segment(work_item_id),
+            fields={
+                "fields[workitem_comments]": WORK_ITEM_COMMENT_LIST_FIELDS,
+                "fields[users]": "name",
+            },
+            # To-many ``childComments.data`` inlined only when included.
+            include="childComments,author",
+            page_size=page_size,
+            page_number=page_number,
+        )
 
     return parse_comments_page(response, page_number, page_size)
 
@@ -367,7 +345,14 @@ async def create_document_comments(  # noqa: PLR0913
             payload_preview=payload,
         )
 
-    try:
+    with translate_polarion_errors(
+        action="create document comments",
+        not_found=(
+            f"Document '{document_name}' (space '{space_id}',"
+            f" project '{project_id}') not found."
+            " Use `list_documents` to discover valid IDs."
+        ),
+    ):
         result = await post_document_comments.asyncio_detailed(
             encode_path_segment(project_id),
             encode_path_segment(space_id),
@@ -378,20 +363,6 @@ async def create_document_comments(  # noqa: PLR0913
             ),
         )
         response = client.unwrap(result).to_dict()
-    except PolarionAuthError as exc:
-        raise PermissionError(
-            "Cannot create document comments -- check your POLARION_PAT permissions."
-        ) from exc
-    except PolarionNotFoundError as exc:
-        raise ValueError(
-            f"Document '{document_name}' (space '{space_id}',"
-            f" project '{project_id}') not found."
-            " Use `list_documents` to discover valid IDs."
-        ) from exc
-    except PolarionError as exc:
-        raise RuntimeError(
-            f"Failed to create document comments: {exc.message}"
-        ) from exc
 
     comment_ids = extract_created_short_ids(
         response, expected_count=len(comments), list_tool="list_document_comments"
@@ -462,7 +433,13 @@ async def create_work_item_comments(
             payload_preview=payload,
         )
 
-    try:
+    with translate_polarion_errors(
+        action="create work item comments",
+        not_found=(
+            f"Work item '{work_item_id}' (project '{project_id}') not found."
+            " Use `list_work_items` to discover valid IDs."
+        ),
+    ):
         result = await post_comments.asyncio_detailed(
             encode_path_segment(project_id),
             encode_path_segment(work_item_id),
@@ -472,19 +449,6 @@ async def create_work_item_comments(
             ),
         )
         response = client.unwrap(result).to_dict()
-    except PolarionAuthError as exc:
-        raise PermissionError(
-            "Cannot create work item comments -- check your POLARION_PAT permissions."
-        ) from exc
-    except PolarionNotFoundError as exc:
-        raise ValueError(
-            f"Work item '{work_item_id}' (project '{project_id}') not found."
-            " Use `list_work_items` to discover valid IDs."
-        ) from exc
-    except PolarionError as exc:
-        raise RuntimeError(
-            f"Failed to create work item comments: {exc.message}"
-        ) from exc
 
     comment_ids = extract_created_short_ids(
         response, expected_count=len(comments), list_tool="list_work_item_comments"
@@ -553,7 +517,14 @@ async def update_document_comment(  # noqa: PLR0913
         )
 
     client = get_client(ctx)
-    try:
+    with translate_polarion_errors(
+        action="update document comment",
+        not_found=(
+            f"Comment '{comment_id}' on document '{document_name}'"
+            f" (space '{space_id}', project '{project_id}') not found."
+            " Use `list_document_comments` to discover valid comment IDs."
+        ),
+    ):
         result = await patch_document_comment.asyncio_detailed(
             encode_path_segment(project_id),
             encode_path_segment(space_id),
@@ -565,18 +536,6 @@ async def update_document_comment(  # noqa: PLR0913
             ),
         )
         client.check(result)
-    except PolarionAuthError as exc:
-        raise PermissionError(
-            "Cannot update document comment -- check your POLARION_PAT permissions."
-        ) from exc
-    except PolarionNotFoundError as exc:
-        raise ValueError(
-            f"Comment '{comment_id}' on document '{document_name}'"
-            f" (space '{space_id}', project '{project_id}') not found."
-            " Use `list_document_comments` to discover valid comment IDs."
-        ) from exc
-    except PolarionError as exc:
-        raise RuntimeError(f"Failed to update document comment: {exc.message}") from exc
 
     return CommentUpdateResult(
         updated=True,
@@ -637,7 +596,14 @@ async def update_work_item_comment(  # noqa: PLR0913
         )
 
     client = get_client(ctx)
-    try:
+    with translate_polarion_errors(
+        action="update work item comment",
+        not_found=(
+            f"Comment '{comment_id}' on work item '{work_item_id}'"
+            f" (project '{project_id}') not found."
+            " Use `list_work_item_comments` to discover valid comment IDs."
+        ),
+    ):
         result = await patch_comment.asyncio_detailed(
             encode_path_segment(project_id),
             encode_path_segment(work_item_id),
@@ -648,20 +614,6 @@ async def update_work_item_comment(  # noqa: PLR0913
             ),
         )
         client.check(result)
-    except PolarionAuthError as exc:
-        raise PermissionError(
-            "Cannot update work item comment -- check your POLARION_PAT permissions."
-        ) from exc
-    except PolarionNotFoundError as exc:
-        raise ValueError(
-            f"Comment '{comment_id}' on work item '{work_item_id}'"
-            f" (project '{project_id}') not found."
-            " Use `list_work_item_comments` to discover valid comment IDs."
-        ) from exc
-    except PolarionError as exc:
-        raise RuntimeError(
-            f"Failed to update work item comment: {exc.message}"
-        ) from exc
 
     return CommentUpdateResult(
         updated=True,

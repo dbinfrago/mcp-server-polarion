@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import io
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path, PurePosixPath
 from typing import Final, cast
 
@@ -31,7 +31,6 @@ from polarion_rest_api_client.open_api_client.models import (
     PostDocumentAttachmentsRequestBody,
     PostTestRecordAttachmentsRequestBody,
     PostWorkItemAttachmentsRequestBody,
-    SparseFields,
     TestrecordAttachmentsListPostRequest,
     WorkitemAttachmentsListPostRequest,
 )
@@ -39,9 +38,7 @@ from polarion_rest_api_client.open_api_client.types import File
 from pydantic import Field
 
 from polarion_mcp.core.exceptions import (
-    PolarionAuthError,
     PolarionError,
-    PolarionNotFoundError,
     PolarionResponseTooLargeError,
 )
 from polarion_mcp.models import (
@@ -54,6 +51,7 @@ from polarion_mcp.models import (
     WorkItemAttachmentSpec,
 )
 from polarion_mcp.server import mcp
+from polarion_mcp.tools._shared.errors import translate_polarion_errors
 from polarion_mcp.tools._shared.fields import ATTACHMENT_LIST_FIELDS
 from polarion_mcp.tools._shared.helpers import encode_path_segment, get_client
 from polarion_mcp.tools._shared.pagination import DEFAULT_PAGE_SIZE
@@ -62,6 +60,32 @@ from polarion_mcp.tools._shared.parse import (
     parse_attachments_page,
     split_test_case_id,
 )
+from polarion_mcp.tools._shared.read import read_page
+
+# Upload cap breach is not a Polarion status the CM maps by default.
+_PAYLOAD_TOO_LARGE_MESSAGE: Final[str] = (
+    "Server upload cap is below the 25 MiB client cap --"
+    " reduce file size or split the batch across calls."
+)
+
+
+def _upload_conflict_extra(
+    conflict_message: str | None,
+) -> Callable[[PolarionError], Exception | None]:
+    """Build an ``extra`` mapper for attachment uploads: 409 -> ``ValueError``
+    with *conflict_message* (``None`` = server never conflicts, skip), 413 ->
+    ``RuntimeError`` naming the upload cap.
+    """
+
+    def _map(exc: PolarionError) -> Exception | None:
+        if conflict_message is not None and exc.status_code == _HTTP_CONFLICT:
+            return ValueError(conflict_message)
+        if exc.status_code == _HTTP_PAYLOAD_TOO_LARGE:
+            return RuntimeError(_PAYLOAD_TOO_LARGE_MESSAGE)
+        return None
+
+    return _map
+
 
 # Whole batch; fail closed before any request.
 _MAX_TOTAL_UPLOAD_BYTES: Final[int] = 25 * 1024 * 1024
@@ -146,27 +170,26 @@ async def _fetch_attachment_content(  # noqa: PLR0913
             f"Check file_name via {list_tool}."
         )
 
-    try:
-        raw = await get_client(ctx).get_bytes(path, max_bytes=max_bytes)
-    except PolarionResponseTooLargeError as exc:
-        raise ValueError(
-            f"Attachment '{attachment_id}' exceeds the {max_bytes} byte "
-            f"fetch cap. Check length via {list_tool} before fetching."
-        ) from exc
-    except PolarionNotFoundError as exc:
-        raise ValueError(
+    def _too_large(exc: PolarionError) -> Exception | None:
+        # Streamed size-cap abort is a PolarionError subclass, not a Polarion
+        # status; map it here before the generic runtime fallback.
+        if isinstance(exc, PolarionResponseTooLargeError):
+            return ValueError(
+                f"Attachment '{attachment_id}' exceeds the {max_bytes} byte "
+                f"fetch cap. Check length via {list_tool} before fetching."
+            )
+        return None
+
+    with translate_polarion_errors(
+        action=f"access {resource_noun} attachment content",
+        not_found=(
             f"Attachment '{attachment_id}' not found {not_found_location}. "
             f"Use {list_tool} to discover valid ids."
-        ) from exc
-    except PolarionAuthError as exc:
-        raise PermissionError(
-            f"Cannot access {resource_noun} attachment content -- check your"
-            " POLARION_PAT permissions."
-        ) from exc
-    except PolarionError as exc:
-        raise RuntimeError(
-            f"Failed to fetch attachment '{attachment_id}': {exc.message}"
-        ) from exc
+        ),
+        runtime_detail=f"fetch attachment '{attachment_id}'",
+        extra=_too_large,
+    ):
+        raw = await get_client(ctx).get_bytes(path, max_bytes=max_bytes)
 
     if is_svg:
         text = raw.decode("utf-8", errors="replace")
@@ -210,38 +233,28 @@ async def list_document_attachments(  # noqa: PLR0913
     context, list_documents for valid space/document ids.
     """
     client = get_client(ctx)
-    fields = SparseFields.from_dict(
-        {
-            "fields[document_attachments]": ATTACHMENT_LIST_FIELDS,
-            "fields[users]": "name",
-        }
-    )
-    try:
-        result = await get_document_attachments.asyncio_detailed(
+    with translate_polarion_errors(
+        action="access document attachments",
+        not_found=(
+            f"Document '{space_id}/{document_name}' not found in project "
+            f"'{project_id}'. Use `list_documents` to discover valid IDs."
+        ),
+        runtime_detail=f"list attachments for '{space_id}/{document_name}'",
+    ):
+        response = await read_page(
+            client,
+            get_document_attachments.asyncio_detailed,
             encode_path_segment(project_id),
             encode_path_segment(space_id),
             encode_path_segment(document_name),
-            client=client.api,
-            fields=fields,
+            fields={
+                "fields[document_attachments]": ATTACHMENT_LIST_FIELDS,
+                "fields[users]": "name",
+            },
             include="author",
-            pagesize=page_size,
-            pagenumber=page_number,
+            page_size=page_size,
+            page_number=page_number,
         )
-        response = client.unwrap(result).to_dict()
-    except PolarionNotFoundError as exc:
-        raise ValueError(
-            f"Document '{space_id}/{document_name}' not found in project "
-            f"'{project_id}'. Use `list_documents` to discover valid IDs."
-        ) from exc
-    except PolarionAuthError as exc:
-        raise PermissionError(
-            "Cannot access document attachments -- check your POLARION_PAT permissions."
-        ) from exc
-    except PolarionError as exc:
-        raise RuntimeError(
-            f"Failed to list attachments for '{space_id}/{document_name}': "
-            f"{exc.message}"
-        ) from exc
 
     return parse_attachments_page(response, page_number, page_size)
 
@@ -307,37 +320,27 @@ async def list_work_item_attachments(
     Use list_work_items to discover valid ids.
     """
     client = get_client(ctx)
-    fields = SparseFields.from_dict(
-        {
-            "fields[workitem_attachments]": ATTACHMENT_LIST_FIELDS,
-            "fields[users]": "name",
-        }
-    )
-    try:
-        result = await get_work_item_attachments.asyncio_detailed(
-            encode_path_segment(project_id),
-            encode_path_segment(work_item_id),
-            client=client.api,
-            fields=fields,
-            include="author",
-            pagesize=page_size,
-            pagenumber=page_number,
-        )
-        response = client.unwrap(result).to_dict()
-    except PolarionNotFoundError as exc:
-        raise ValueError(
+    with translate_polarion_errors(
+        action="access work item attachments",
+        not_found=(
             f"Work item '{work_item_id}' not found in project '{project_id}'. "
             "Use `list_work_items` to discover valid IDs."
-        ) from exc
-    except PolarionAuthError as exc:
-        raise PermissionError(
-            "Cannot access work item attachments -- check your POLARION_PAT"
-            " permissions."
-        ) from exc
-    except PolarionError as exc:
-        raise RuntimeError(
-            f"Failed to list attachments for '{work_item_id}': {exc.message}"
-        ) from exc
+        ),
+        runtime_detail=f"list attachments for '{work_item_id}'",
+    ):
+        response = await read_page(
+            client,
+            get_work_item_attachments.asyncio_detailed,
+            encode_path_segment(project_id),
+            encode_path_segment(work_item_id),
+            fields={
+                "fields[workitem_attachments]": ATTACHMENT_LIST_FIELDS,
+                "fields[users]": "name",
+            },
+            include="author",
+            page_size=page_size,
+            page_number=page_number,
+        )
 
     return parse_attachments_page(response, page_number, page_size)
 
@@ -609,7 +612,20 @@ async def create_document_attachments(  # noqa: PLR0913
             cast(dict[str, object], payload)
         ),
     )
-    try:
+    with translate_polarion_errors(
+        action="create document attachments",
+        not_found=(
+            f"Document '{document_name}' (space '{space_id}',"
+            f" project '{project_id}') not found."
+            " Use `list_documents` to discover valid IDs."
+        ),
+        extra=_upload_conflict_extra(
+            "One or more file_name values already exist as attachments"
+            f" on '{document_name}' -- the whole batch was rejected."
+            " Check `list_document_attachments` first or pick new"
+            " file_name values."
+        ),
+    ):
         result = await post_document_item_attachments.asyncio_detailed(
             encode_path_segment(project_id),
             encode_path_segment(space_id),
@@ -618,32 +634,6 @@ async def create_document_attachments(  # noqa: PLR0913
             body=body,
         )
         response = client.unwrap(result).to_dict()
-    except PolarionAuthError as exc:
-        raise PermissionError(
-            "Cannot create document attachments -- check your POLARION_PAT permissions."
-        ) from exc
-    except PolarionNotFoundError as exc:
-        raise ValueError(
-            f"Document '{document_name}' (space '{space_id}',"
-            f" project '{project_id}') not found."
-            " Use `list_documents` to discover valid IDs."
-        ) from exc
-    except PolarionError as exc:
-        if exc.status_code == _HTTP_CONFLICT:
-            raise ValueError(
-                "One or more file_name values already exist as attachments"
-                f" on '{document_name}' -- the whole batch was rejected."
-                " Check `list_document_attachments` first or pick new"
-                " file_name values."
-            ) from exc
-        if exc.status_code == _HTTP_PAYLOAD_TOO_LARGE:
-            raise RuntimeError(
-                "Server upload cap is below the 25 MiB client cap --"
-                " reduce file size or split the batch across calls."
-            ) from exc
-        raise RuntimeError(
-            f"Failed to create document attachments: {exc.message}"
-        ) from exc
 
     attachment_ids = extract_created_short_ids(
         response,
@@ -729,7 +719,14 @@ async def create_work_item_attachments(
             cast(dict[str, object], payload)
         ),
     )
-    try:
+    with translate_polarion_errors(
+        action="create work item attachments",
+        not_found=(
+            f"Work item '{work_item_id}' not found in project '{project_id}'. "
+            "Use `list_work_items` to discover valid IDs."
+        ),
+        extra=_upload_conflict_extra(None),
+    ):
         result = await post_work_item_attachments.asyncio_detailed(
             encode_path_segment(project_id),
             encode_path_segment(work_item_id),
@@ -737,25 +734,6 @@ async def create_work_item_attachments(
             body=body,
         )
         response = client.unwrap(result).to_dict()
-    except PolarionAuthError as exc:
-        raise PermissionError(
-            "Cannot create work item attachments -- check your POLARION_PAT"
-            " permissions."
-        ) from exc
-    except PolarionNotFoundError as exc:
-        raise ValueError(
-            f"Work item '{work_item_id}' not found in project '{project_id}'. "
-            "Use `list_work_items` to discover valid IDs."
-        ) from exc
-    except PolarionError as exc:
-        if exc.status_code == _HTTP_PAYLOAD_TOO_LARGE:
-            raise RuntimeError(
-                "Server upload cap is below the 25 MiB client cap --"
-                " reduce file size or split the batch across calls."
-            ) from exc
-        raise RuntimeError(
-            f"Failed to create work item attachments: {exc.message}"
-        ) from exc
 
     attachment_ids = extract_created_short_ids(
         response,
@@ -851,7 +829,19 @@ async def create_test_record_attachments(  # noqa: PLR0913
             cast(dict[str, object], payload)
         ),
     )
-    try:
+    with translate_polarion_errors(
+        action="create test record attachments",
+        not_found=(
+            f"Test record for case '{test_case_id}' iteration {iteration} not "
+            f"found in test run '{test_run_id}' (project '{project_id}'). "
+            "Use `list_test_records` to discover valid coordinates."
+        ),
+        extra=_upload_conflict_extra(
+            "One or more file_name values already exist as attachments"
+            " on this test record (within this call or a prior one) --"
+            " the whole batch was rejected. Pick new file_name values."
+        ),
+    ):
         result = await post_test_record_attachments.asyncio_detailed(
             encode_path_segment(project_id),
             encode_path_segment(test_run_id),
@@ -862,32 +852,6 @@ async def create_test_record_attachments(  # noqa: PLR0913
             body=body,
         )
         response = client.unwrap(result).to_dict()
-    except PolarionAuthError as exc:
-        raise PermissionError(
-            "Cannot create test record attachments -- check your"
-            " POLARION_PAT permissions."
-        ) from exc
-    except PolarionNotFoundError as exc:
-        raise ValueError(
-            f"Test record for case '{test_case_id}' iteration {iteration} not "
-            f"found in test run '{test_run_id}' (project '{project_id}'). "
-            "Use `list_test_records` to discover valid coordinates."
-        ) from exc
-    except PolarionError as exc:
-        if exc.status_code == _HTTP_CONFLICT:
-            raise ValueError(
-                "One or more file_name values already exist as attachments"
-                " on this test record (within this call or a prior one) --"
-                " the whole batch was rejected. Pick new file_name values."
-            ) from exc
-        if exc.status_code == _HTTP_PAYLOAD_TOO_LARGE:
-            raise RuntimeError(
-                "Server upload cap is below the 25 MiB client cap --"
-                " reduce file size or split the batch across calls."
-            ) from exc
-        raise RuntimeError(
-            f"Failed to create test record attachments: {exc.message}"
-        ) from exc
 
     attachment_ids = extract_created_short_ids(
         response,

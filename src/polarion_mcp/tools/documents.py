@@ -29,17 +29,12 @@ from polarion_rest_api_client.open_api_client.models import (
     CopyDocumentRequestBody,
     DocumentsListPostRequest,
     DocumentsSinglePatchRequest,
-    SparseFields,
 )
 from polarion_rest_api_client.open_api_client.types import UNSET
 from pydantic import Field
 
 from polarion_mcp.core.client import PolarionClient
-from polarion_mcp.core.exceptions import (
-    PolarionAuthError,
-    PolarionError,
-    PolarionNotFoundError,
-)
+from polarion_mcp.core.exceptions import PolarionError
 from polarion_mcp.models import (
     MAX_BODY_HTML_LEN,
     DocumentCopyResult,
@@ -64,6 +59,7 @@ from polarion_mcp.tools._shared.custom_fields import (
     extract_custom_fields,
     merge_custom_fields,
 )
+from polarion_mcp.tools._shared.errors import translate_polarion_errors
 from polarion_mcp.tools._shared.fields import (
     DOCUMENT_DETAIL_FIELDS,
     WORK_ITEM_PART_FIELDS,
@@ -94,6 +90,7 @@ from polarion_mcp.tools._shared.parse import (
     parse_included_work_item_map,
     split_module_id,
 )
+from polarion_mcp.tools._shared.read import get_one, read_page
 from polarion_mcp.tools._shared.sql import one_heading_per_document_sql
 from polarion_mcp.utils import (
     first_anchorless_block,
@@ -370,13 +367,6 @@ async def _discover_documents(
     if cached is not None:
         return cached
 
-    fields = SparseFields.from_dict(
-        {
-            "fields[workitems]": "module",
-            "fields[documents]": "type,status,updated,author,updatedBy",
-            "fields[users]": "name",
-        }
-    )
     query = one_heading_per_document_sql(project_id)
 
     documents: dict[tuple[str, str], _DocumentMeta] = {}
@@ -384,16 +374,20 @@ async def _discover_documents(
     page_number = 1
 
     while True:
-        result = await get_work_items.asyncio_detailed(
+        response = await read_page(
+            client,
+            get_work_items.asyncio_detailed,
             encode_path_segment(project_id),
-            client=client.api,
-            fields=fields,
+            fields={
+                "fields[workitems]": "module",
+                "fields[documents]": "type,status,updated,author,updatedBy",
+                "fields[users]": "name",
+            },
             include="module,module.author,module.updatedBy",
             query=query,
-            pagesize=DEFAULT_PAGE_SIZE,
-            pagenumber=page_number,
+            page_size=DEFAULT_PAGE_SIZE,
+            page_number=page_number,
         )
-        response = client.unwrap(result).to_dict()
         data = response.get("data", [])
         if not isinstance(data, list) or not data:
             break
@@ -583,21 +577,15 @@ async def list_documents(
     """
     client = get_client(ctx)
 
-    try:
-        documents = await _discover_documents(client, project_id)
-    except PolarionNotFoundError as exc:
-        raise ValueError(
+    with translate_polarion_errors(
+        action="list documents",
+        not_found=(
             f"Project '{project_id}' not found. "
             "Use `list_projects` to discover valid project IDs."
-        ) from exc
-    except PolarionAuthError as exc:
-        raise PermissionError(
-            "Cannot list documents -- check your POLARION_PAT permissions."
-        ) from exc
-    except PolarionError as exc:
-        raise RuntimeError(
-            f"Failed to list documents for project '{project_id}': {exc.message}"
-        ) from exc
+        ),
+        runtime_detail=f"list documents for project '{project_id}'",
+    ):
+        documents = await _discover_documents(client, project_id)
 
     total = len(documents)
 
@@ -657,35 +645,27 @@ async def get_document(
     client = get_client(ctx)
 
     # ``@all`` token: explicit field list silently drop inline customs here.
-    try:
-        result = await get_document_endpoint.asyncio_detailed(
-            encode_path_segment(project_id),
-            encode_path_segment(space_id),
-            encode_path_segment(document_name),
-            client=client.api,
-            fields=SparseFields.from_dict(
-                {
-                    "fields[documents]": DOCUMENT_DETAIL_FIELDS,
-                    "fields[users]": "name",
-                }
-            ),
-            include="author,updatedBy",
-        )
-        response = client.unwrap(result).to_dict()
-    except PolarionNotFoundError as exc:
-        raise ValueError(
+    with translate_polarion_errors(
+        action="access document",
+        not_found=(
             f"Document '{document_name}' not found in space "
             f"'{space_id}' of project '{project_id}'. "
             "Use `list_documents` to verify the space ID and document name."
-        ) from exc
-    except PolarionAuthError as exc:
-        raise PermissionError(
-            "Cannot access document -- check your POLARION_PAT permissions."
-        ) from exc
-    except PolarionError as exc:
-        raise RuntimeError(
-            f"Failed to get document '{document_name}': {exc.message}"
-        ) from exc
+        ),
+        runtime_detail=f"get document '{document_name}'",
+    ):
+        response = await get_one(
+            client,
+            get_document_endpoint.asyncio_detailed,
+            encode_path_segment(project_id),
+            encode_path_segment(space_id),
+            encode_path_segment(document_name),
+            fields={
+                "fields[documents]": DOCUMENT_DETAIL_FIELDS,
+                "fields[users]": "name",
+            },
+            include="author,updatedBy",
+        )
 
     data = as_dict(response.get("data"))
     attributes = as_dict(data.get("attributes"))
@@ -741,38 +721,30 @@ async def read_document_parts(  # noqa: PLR0913
     """
     client = get_client(ctx)
 
-    try:
-        result = await get_document_parts.asyncio_detailed(
-            encode_path_segment(project_id),
-            encode_path_segment(space_id),
-            encode_path_segment(document_name),
-            client=client.api,
-            fields=SparseFields.from_dict(
-                {
-                    "fields[document_parts]": "@all",
-                    # Narrow workitem fields — ``@all`` ship unused inline customs.
-                    "fields[workitems]": WORK_ITEM_PART_FIELDS,
-                }
-            ),
-            include="workItem",
-            pagesize=page_size,
-            pagenumber=page_number,
-        )
-        response = client.unwrap(result).to_dict()
-    except PolarionNotFoundError as exc:
-        raise ValueError(
+    with translate_polarion_errors(
+        action="access document parts",
+        not_found=(
             f"Document '{document_name}' not found in space "
             f"'{space_id}' of project '{project_id}'. "
             "Use `list_documents` to discover valid space IDs and document names."
-        ) from exc
-    except PolarionAuthError as exc:
-        raise PermissionError(
-            "Cannot access document parts -- check your POLARION_PAT permissions."
-        ) from exc
-    except PolarionError as exc:
-        raise RuntimeError(
-            f"Failed to get parts for '{document_name}': {exc.message}"
-        ) from exc
+        ),
+        runtime_detail=f"get parts for '{document_name}'",
+    ):
+        response = await read_page(
+            client,
+            get_document_parts.asyncio_detailed,
+            encode_path_segment(project_id),
+            encode_path_segment(space_id),
+            encode_path_segment(document_name),
+            fields={
+                "fields[document_parts]": "@all",
+                # Narrow workitem fields — ``@all`` ship unused inline customs.
+                "fields[workitems]": WORK_ITEM_PART_FIELDS,
+            },
+            include="workItem",
+            page_size=page_size,
+            page_number=page_number,
+        )
 
     work_item_map = parse_included_work_item_map(response)
 
@@ -836,28 +808,22 @@ async def _resolve_document_type(
     """Resolve the ``type`` axis the custom-field guard key on. Run on dry_run
     too, so preview raise same not-found / auth errors as real write.
     """
-    try:
-        result = await get_document_endpoint.asyncio_detailed(
+    with translate_polarion_errors(
+        action="read document",
+        not_found=(
+            f"Document '{document_name}' not found in space '{space_id}' of project "
+            f"'{project_id}'. Use `list_documents` to verify the space ID and name."
+        ),
+        runtime_detail="read document type for guard",
+    ):
+        response = await get_one(
+            client,
+            get_document_endpoint.asyncio_detailed,
             encode_path_segment(project_id),
             encode_path_segment(space_id),
             encode_path_segment(document_name),
-            client=client.api,
-            fields=SparseFields.from_dict({"fields[documents]": "type"}),
+            fields={"fields[documents]": "type"},
         )
-        response = client.unwrap(result).to_dict()
-    except PolarionNotFoundError as exc:
-        raise ValueError(
-            f"Document '{document_name}' not found in space '{space_id}' of project "
-            f"'{project_id}'. Use `list_documents` to verify the space ID and name."
-        ) from exc
-    except PolarionAuthError as exc:
-        raise PermissionError(
-            "Cannot read document -- check your POLARION_PAT permissions."
-        ) from exc
-    except PolarionError as exc:
-        raise RuntimeError(
-            f"Failed to read document type for guard: {exc.message}"
-        ) from exc
     data = response.get("data", {})
     attrs = data.get("attributes", {}) if isinstance(data, dict) else {}
     doc_type = safe_str(attrs.get("type", "")) if isinstance(attrs, dict) else ""
@@ -1037,7 +1003,14 @@ async def update_document(  # noqa: PLR0913
             payload_preview=payload,
         )
 
-    try:
+    with translate_polarion_errors(
+        action="update document",
+        not_found=(
+            f"Document '{document_name}' (space '{space_id}', "
+            f"project '{project_id}') not found. "
+            "Use `list_documents` to discover valid IDs."
+        ),
+    ):
         result = await patch_document.asyncio_detailed(
             encode_path_segment(project_id),
             encode_path_segment(space_id),
@@ -1049,18 +1022,6 @@ async def update_document(  # noqa: PLR0913
             workflow_action=workflow_action if workflow_action else UNSET,
         )
         client.check(result)
-    except PolarionAuthError as exc:
-        raise PermissionError(
-            "Cannot update document -- check your POLARION_PAT permissions."
-        ) from exc
-    except PolarionNotFoundError as exc:
-        raise ValueError(
-            f"Document '{document_name}' (space '{space_id}', "
-            f"project '{project_id}') not found. "
-            "Use `list_documents` to discover valid IDs."
-        ) from exc
-    except PolarionError as exc:
-        raise RuntimeError(f"Failed to update document: {exc.message}") from exc
 
     return DocumentUpdateResult(
         updated=True,
@@ -1188,7 +1149,13 @@ async def create_document(  # noqa: PLR0913
             payload_preview=payload,
         )
 
-    try:
+    with translate_polarion_errors(
+        action="create document",
+        not_found=(
+            f"Project '{project_id}' or space '{space_id}' not found. "
+            "Use `list_projects` and `list_documents` to discover valid IDs."
+        ),
+    ):
         result = await post_documents.asyncio_detailed(
             encode_path_segment(project_id),
             encode_path_segment(space_id),
@@ -1196,17 +1163,6 @@ async def create_document(  # noqa: PLR0913
             body=DocumentsListPostRequest.from_dict(cast(dict[str, object], payload)),
         )
         response = client.unwrap(result).to_dict()
-    except PolarionAuthError as exc:
-        raise PermissionError(
-            "Cannot create document -- check your POLARION_PAT permissions."
-        ) from exc
-    except PolarionNotFoundError as exc:
-        raise ValueError(
-            f"Project '{project_id}' or space '{space_id}' not found. "
-            "Use `list_projects` and `list_documents` to discover valid IDs."
-        ) from exc
-    except PolarionError as exc:
-        raise RuntimeError(f"Failed to create document: {exc.message}") from exc
 
     new_name = _extract_created_document_name(response)
     if new_name is None:
@@ -1315,7 +1271,22 @@ async def copy_document(  # noqa: PLR0913
             payload_preview=preview,
         )
 
-    try:
+    def _copy_conflict_hint(exc: PolarionError) -> Exception:
+        # Preserve the name-collision hint the generic CM message omits.
+        return RuntimeError(
+            f"Failed to copy document to '{target_document_name}': {exc.message}. "
+            "If that name already exists at the destination, choose a different "
+            "target_document_name (check list_documents)."
+        )
+
+    with translate_polarion_errors(
+        action="copy document",
+        not_found=(
+            f"Source document '{document_name}' (space '{space_id}', project "
+            f"'{project_id}') not found. Use `list_documents` to discover valid IDs."
+        ),
+        extra=_copy_conflict_hint,
+    ):
         result = await copy_document_endpoint.asyncio_detailed(
             encode_path_segment(project_id),
             encode_path_segment(space_id),
@@ -1325,21 +1296,6 @@ async def copy_document(  # noqa: PLR0913
             revision=revision if revision else UNSET,
         )
         response = client.unwrap(result).to_dict()
-    except PolarionAuthError as exc:
-        raise PermissionError(
-            "Cannot copy document -- check your POLARION_PAT permissions."
-        ) from exc
-    except PolarionNotFoundError as exc:
-        raise ValueError(
-            f"Source document '{document_name}' (space '{space_id}', project "
-            f"'{project_id}') not found. Use `list_documents` to discover valid IDs."
-        ) from exc
-    except PolarionError as exc:
-        raise RuntimeError(
-            f"Failed to copy document to '{target_document_name}': {exc.message}. "
-            "If that name already exists at the destination, choose a different "
-            "target_document_name (check list_documents)."
-        ) from exc
 
     full_id = _extract_copied_module_id(response)
     if full_id is None:
