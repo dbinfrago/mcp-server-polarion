@@ -76,10 +76,35 @@ def make_page[T](
     )
 
 
+def make_page_from_flag[T](
+    items: list[T],
+    *,
+    has_more: bool,
+    page_number: int,
+    page_size: int,
+) -> PaginatedResult[T]:
+    """Wrap items when the source is the high-level client, which returns a
+    ``has_next`` flag instead of a JSON:API response dict (no ``meta.totalCount``).
+    ``total_count`` is an offset estimate: full pages before this one plus this
+    page's items, bumped by one page when more remain (exact totals unavailable).
+    """
+    total = (page_number - 1) * page_size + len(items)
+    if has_more:
+        total += 1
+    return PaginatedResult[T](
+        items=items,
+        total_count=total,
+        page=page_number,
+        page_size=page_size,
+        has_more=has_more,
+    )
+
+
 __all__: list[str] = [
     "DEFAULT_PAGE_SIZE",
     "compute_has_more",
     "extract_total_count",
     "has_links_next",
     "make_page",
+    "make_page_from_flag",
 ]

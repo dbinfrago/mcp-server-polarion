@@ -8,25 +8,20 @@ from __future__ import annotations
 import logging
 
 from fastmcp import Context
-from polarion_rest_api_client.open_api_client.api.projects import get_projects
 from pydantic import Field
 
+from polarion_mcp.core.client import translate_library_errors
 from polarion_mcp.models import (
     PaginatedResult,
     ProjectSummary,
 )
 from polarion_mcp.server import mcp
 from polarion_mcp.tools._shared.errors import translate_polarion_errors
-from polarion_mcp.tools._shared.helpers import (
-    get_client,
-    safe_str,
-)
+from polarion_mcp.tools._shared.helpers import get_client
 from polarion_mcp.tools._shared.pagination import (
     DEFAULT_PAGE_SIZE,
-    make_page,
+    make_page_from_flag,
 )
-from polarion_mcp.tools._shared.parse import as_dict
-from polarion_mcp.tools._shared.read import read_page
 
 logger = logging.getLogger("polarion_mcp.tools.projects")
 
@@ -53,31 +48,23 @@ async def list_projects(
     rejected.
     """
     client = get_client(ctx)
-    with translate_polarion_errors(action="list projects"):
-        response = await read_page(
-            client,
-            get_projects.asyncio_detailed,
-            fields={"fields[projects]": "id,name,active"},
+    with translate_polarion_errors(action="list projects"), translate_library_errors():
+        projects, has_more = await client.hl.projects.async_get_multi(
+            query or "",
+            fields={"projects": "id,name,active"},
             page_size=page_size,
             page_number=page_number,
-            query=query,
         )
 
-    data = response.get("data", [])
-    items: list[ProjectSummary] = []
-    if isinstance(data, list):
-        for item in data:
-            if not isinstance(item, dict):
-                continue
-            attributes = as_dict(item.get("attributes"))
-            active_attr = attributes.get("active")
-            active = active_attr if isinstance(active_attr, bool) else True
-            items.append(
-                ProjectSummary(
-                    id=safe_str(item.get("id", "")),
-                    name=safe_str(attributes.get("name", "")),
-                    active=active,
-                )
-            )
+    items = [
+        ProjectSummary(
+            id=project.id or "",
+            name=project.name or "",
+            active=project.active if project.active is not None else True,
+        )
+        for project in projects
+    ]
 
-    return make_page(items, response, page_number, page_size)
+    return make_page_from_flag(
+        items, has_more=has_more, page_number=page_number, page_size=page_size
+    )

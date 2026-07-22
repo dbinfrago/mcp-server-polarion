@@ -94,6 +94,11 @@ def mock_client() -> MagicMock:
     client.unwrap = MagicMock(side_effect=_fake_unwrap)
     client.check = MagicMock(side_effect=_fake_check)
     client.get_bytes = AsyncMock()
+    # `.hl` (high-level client facade) is set in __init__, so `spec=` does not
+    # expose it; add it explicitly for migrated domains. `.project(id)` returns
+    # a per-project sub-client with .work_items/.documents/.test_runs.
+    client.hl = MagicMock(name="HighLevelClient")
+    client.project = MagicMock(name="project", return_value=MagicMock())
     return client
 
 
