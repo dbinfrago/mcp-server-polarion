@@ -28,6 +28,7 @@ from .fixtures import (
     MODULE_ID,
     POLARION_HOST,
     PROJECT,
+    RECORD_IMAGE_ATTACHMENT_CONTENT,
     SEEDS,
     SPACE,
     TEST_RUN_ID,
@@ -40,6 +41,14 @@ from .fixtures import (
     TestRun,
     WorkItem,
 )
+
+
+def _title_query_terms(query: str) -> list[str]:
+    """Lowercased title phrases from a ``title:`` Lucene clause, ``OR``-split."""
+    _, _, tail = query.partition("title:")
+    tail = tail.strip().strip('()"')
+    terms = (term.strip('"').strip().lower() for term in re.split(r"\s+OR\s+", tail))
+    return [term for term in terms if term]
 
 
 def _error_response(status: int, detail: str) -> httpx.Response:
@@ -98,10 +107,9 @@ class FakePolarion:
     # shared module singleton) so uploads don't leak into other tests'
     # default-seeded FakePolarion instances. Keyed by work item short id.
     created_wi_attachments: dict[str, list[Attachment]] = field(default_factory=dict)
-    # Test record attachment dup tracking, keyed by (run, tcProject, tcId,
-    # iteration) -- project omitted, seeds are single-project. No counter:
-    # ids derive from content (tc_id + fileName), unlike WI attachments.
-    created_tr_attachments: dict[tuple[str, str, str, int], set[str]] = field(
+    # Test record attachments created via POST, keyed by (run, tcProject, tcId,
+    # iteration). IDs derive from content (tc_id + fileName), unlike WI counter.
+    created_tr_attachments: dict[tuple[str, str, str, int], list[Attachment]] = field(
         default_factory=dict
     )
 
@@ -182,6 +190,13 @@ class FakePolarion:
         }
         resource["attributes"]["testCaseRevision"] = "3"
         return resource
+
+    def _record_attachments(
+        self, run_id: str, tc_project: str, tc_id: str, iteration: int, tr: TestRun
+    ) -> list[Attachment]:
+        key = (run_id, tc_project, tc_id, iteration)
+        seeded = tr.record_attachments if iteration == 0 else []
+        return [*seeded, *self.created_tr_attachments.get(key, [])]
 
     def _document_resource(self, name: str) -> dict[str, Any]:
         # Direct index, not .get: only reached once dispatch confirm name seeded.
@@ -553,11 +568,80 @@ class FakePolarion:
                     for w in self.seeds.work_items.values()
                     if any(t == target for _, t in self.seeds.links.get(w.short_id, []))
                 ]
+            elif "title:" in query and (terms := _title_query_terms(query)):
+                items = [
+                    w
+                    for w in self.seeds.work_items.values()
+                    if any(term in w.title.lower() for term in terms)
+                ]
             else:
                 items = list(self.seeds.work_items.values())
             data = [self._work_item_resource(w) for w in items]
             return httpx.Response(
                 200, json={"data": data, "meta": {"totalCount": len(data)}}
+            )
+
+        record_attachments = re.search(
+            r"/testruns/([^/]+)/testrecords/([^/]+)/([^/]+)/(\d+)/attachments$",
+            path,
+        )
+        if record_attachments:
+            run_id, case_project, case_id, iteration = record_attachments.groups()
+            tr = self.seeds.test_runs.get(run_id)
+            iter_no = int(iteration)
+            if (
+                tr is None
+                or tr.is_template
+                or case_project != PROJECT
+                or case_id != TESTCASE_ID
+                or iter_no >= tr.iterations
+            ):
+                return httpx.Response(404, json={"errors": [{"status": "404"}]})
+            data = self._attachment_resources(
+                self._record_attachments(run_id, case_project, case_id, iter_no, tr),
+                f"{PROJECT}/{run_id}/{case_project}/{case_id}/{iteration}",
+                "testrecord_attachments",
+            )
+            return httpx.Response(
+                200,
+                json={
+                    "data": data,
+                    "included": self._author_included() if data else [],
+                },
+            )
+
+        record_attachment_content = re.search(
+            r"/testruns/([^/]+)/testrecords/([^/]+)/([^/]+)/(\d+)/attachments/([^/]+)/content$",
+            path,
+        )
+        if record_attachment_content:
+            run_id, case_project, case_id, iteration, attachment_id = (
+                record_attachment_content.groups()
+            )
+            if "application/octet-stream" not in request.headers.get("accept", ""):
+                return httpx.Response(406, json={"errors": [{"status": "406"}]})
+            tr = self.seeds.test_runs.get(run_id)
+            iter_no = int(iteration)
+            if (
+                tr is None
+                or tr.is_template
+                or case_project != PROJECT
+                or case_id != TESTCASE_ID
+                or iter_no >= tr.iterations
+            ):
+                return httpx.Response(404, json={"errors": [{"status": "404"}]})
+            known_ids = {
+                item.attachment_id
+                for item in self._record_attachments(
+                    run_id, case_project, case_id, iter_no, tr
+                )
+            }
+            if attachment_id not in known_ids:
+                return httpx.Response(404, json={"errors": [{"status": "404"}]})
+            return httpx.Response(
+                200,
+                content=RECORD_IMAGE_ATTACHMENT_CONTENT,
+                headers={"Content-Type": "application/octet-stream"},
             )
 
         # List route regex end at /testrecords$ — never claim this longer path.
@@ -1050,13 +1134,24 @@ class FakePolarion:
             return _error_response(400, "File data not found for entry.")
 
         rewritten_ids = [f"{tc_id}_{name}" for name in file_names]
-        key = (run_id, tc_project, tc_id, iteration)
-        tracked = self.created_tr_attachments.setdefault(key, set())
-        if len(set(rewritten_ids)) != len(rewritten_ids) or tracked & set(
+        created = self.created_tr_attachments.setdefault(
+            (run_id, tc_project, tc_id, iteration), []
+        )
+        known_ids = {
+            item.attachment_id
+            for item in self._record_attachments(
+                run_id, tc_project, tc_id, iteration, tr
+            )
+        }
+        if len(set(rewritten_ids)) != len(rewritten_ids) or known_ids & set(
             rewritten_ids
         ):
             return _error_response(409, "A resource with the same ID already exists.")
-        tracked.update(rewritten_ids)
+        titles = [entry.get("attributes", {}).get("title", "") for entry in entries]
+        created.extend(
+            Attachment(aid, title, 0)
+            for aid, title in zip(rewritten_ids, titles, strict=True)
+        )
 
         record_base = f"{tc_project}/{tc_id}/{iteration}"
         base = (

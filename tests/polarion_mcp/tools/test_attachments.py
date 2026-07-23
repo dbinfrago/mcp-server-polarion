@@ -19,6 +19,7 @@ from polarion_rest_api_client.open_api_client.models import (
     DocumentAttachmentsListGetResponse,
     DocumentAttachmentsListPostRequest,
     DocumentAttachmentsListPostResponse,
+    TestrecordAttachmentsListGetResponse,
     WorkitemAttachmentsListGetResponse,
     WorkitemAttachmentsListPostRequest,
     WorkitemAttachmentsListPostResponse,
@@ -55,8 +56,10 @@ from polarion_mcp.tools.attachments import (
     create_test_record_attachments,
     create_work_item_attachments,
     get_document_attachment_content,
+    get_test_record_attachment_content,
     get_work_item_attachment_content,
     list_document_attachments,
+    list_test_record_attachments,
     list_work_item_attachments,
 )
 
@@ -65,6 +68,9 @@ _LIST_DOCUMENT_ENDPOINT = (
 )
 _LIST_WORK_ITEM_ENDPOINT = (
     "polarion_mcp.tools.attachments.get_work_item_attachments.asyncio_detailed"
+)
+_LIST_TEST_RECORD_ENDPOINT = (
+    "polarion_mcp.tools.attachments.get_test_record_attachments.asyncio_detailed"
 )
 _POST_DOCUMENT_ENDPOINT = (
     "polarion_mcp.tools.attachments.post_document_item_attachments.asyncio_detailed"
@@ -142,6 +148,29 @@ def _patch_attachment_endpoints(mock_client: MagicMock) -> Iterator[None]:
         )
         return _ok(WorkitemAttachmentsListGetResponse.from_dict(body))
 
+    async def get_test_record(
+        project_id: str,
+        test_run_id: str,
+        test_case_project_id: str,
+        test_case_id: str,
+        iteration: str,
+        **kwargs: object,
+    ) -> Response[object]:
+        params = kwargs["fields"].to_dict()
+        params.update(
+            {
+                "include": kwargs["include"],
+                "page[size]": kwargs["pagesize"],
+                "page[number]": kwargs["pagenumber"],
+            }
+        )
+        body = await mock_client.get(
+            f"/projects/{project_id}/testruns/{test_run_id}/testrecords/"
+            f"{test_case_project_id}/{test_case_id}/{iteration}/attachments",
+            params=params,
+        )
+        return _ok(TestrecordAttachmentsListGetResponse.from_dict(body))
+
     async def post_document(
         project_id: str, space_id: str, document_name: str, **kwargs: object
     ) -> Response[object]:
@@ -184,6 +213,7 @@ def _patch_attachment_endpoints(mock_client: MagicMock) -> Iterator[None]:
     with (
         patch(_LIST_DOCUMENT_ENDPOINT, new=AsyncMock(side_effect=get_document)),
         patch(_LIST_WORK_ITEM_ENDPOINT, new=AsyncMock(side_effect=get_work_item)),
+        patch(_LIST_TEST_RECORD_ENDPOINT, new=AsyncMock(side_effect=get_test_record)),
         patch(_POST_DOCUMENT_ENDPOINT, new=AsyncMock(side_effect=post_document)),
         patch(_POST_WORK_ITEM_ENDPOINT, new=AsyncMock(side_effect=post_work_item)),
         patch(_POST_TEST_RECORD_ENDPOINT, new=AsyncMock(side_effect=post_test_record)),
@@ -1084,6 +1114,133 @@ class TestListWorkItemAttachmentsFieldValidation:
         assert self._adapter_for("page_number").validate_python(1) == 1
 
 
+class TestListTestRecordAttachments:
+    """``list_test_record_attachments`` tool."""
+
+    async def test_returns_paginated_result(
+        self, mock_ctx: MagicMock, mock_client: AsyncMock
+    ) -> None:
+        mock_client.get.return_value = {
+            "data": [
+                {
+                    "type": "testrecord_attachments",
+                    "id": "P/TR-1/P/TC-1/0/TC-1_shot.png",
+                    "attributes": {
+                        "id": "TC-1_shot.png",
+                        "fileName": "shot.png",
+                        "title": "shot",
+                        "updated": "2026-07-21T14:27:38Z",
+                        "length": 2048,
+                    },
+                    "relationships": {
+                        "author": {"data": {"type": "users", "id": "alice"}}
+                    },
+                }
+            ],
+            "included": [
+                {"type": "users", "id": "alice", "attributes": {"name": "Alice A"}}
+            ],
+            "meta": {"totalCount": 1},
+        }
+
+        result = await list_test_record_attachments(
+            mock_ctx,
+            project_id="P",
+            test_run_id="TR-1",
+            test_case_id="P/TC-1",
+            iteration=0,
+            page_size=100,
+            page_number=1,
+        )
+
+        assert isinstance(result, PaginatedResult)
+        assert result.total_count == 1
+        attachment = result.items[0]
+        assert isinstance(attachment, Attachment)
+        assert attachment.id == "TC-1_shot.png"
+        assert attachment.file_name == "shot.png"
+        assert attachment.title == "shot"
+        assert attachment.length == 2048
+        assert attachment.updated == "2026-07-21T14:27:38+00:00"
+        assert attachment.author_name == "Alice A"
+
+    async def test_passes_coordinates_pagination_and_fields(
+        self, mock_ctx: MagicMock
+    ) -> None:
+        endpoint = AsyncMock(
+            return_value=_ok(
+                TestrecordAttachmentsListGetResponse.from_dict({"data": []})
+            )
+        )
+
+        with patch(_LIST_TEST_RECORD_ENDPOINT, new=endpoint):
+            await list_test_record_attachments(
+                mock_ctx,
+                project_id="P",
+                test_run_id="TR-1",
+                test_case_id="P/TC-1",
+                iteration=2,
+                page_size=25,
+                page_number=3,
+            )
+
+        assert endpoint.call_args.args == ("P", "TR-1", "P", "TC-1", "2")
+        params = endpoint.call_args.kwargs["fields"].to_dict()
+        assert set(params.keys()) == {
+            "fields[testrecord_attachments]",
+            "fields[users]",
+        }
+        assert params["fields[testrecord_attachments]"] == (
+            "id,fileName,title,updated,length,author"
+        )
+        assert params["fields[users]"] == "name"
+        assert endpoint.call_args.kwargs["include"] == "author"
+        assert endpoint.call_args.kwargs["pagesize"] == 25
+        assert endpoint.call_args.kwargs["pagenumber"] == 3
+
+    async def test_url_encodes_path_segments(self, mock_ctx: MagicMock) -> None:
+        endpoint = AsyncMock(
+            return_value=_ok(
+                TestrecordAttachmentsListGetResponse.from_dict({"data": []})
+            )
+        )
+
+        with patch(_LIST_TEST_RECORD_ENDPOINT, new=endpoint):
+            await list_test_record_attachments(
+                mock_ctx,
+                project_id="My Proj",
+                test_run_id="Run/1",
+                test_case_id="Test Proj/TC/1",
+                iteration=10,
+                page_size=100,
+                page_number=1,
+            )
+
+        assert endpoint.call_args.args == (
+            "My%20Proj",
+            "Run%2F1",
+            "Test%20Proj",
+            "TC%2F1",
+            "10",
+        )
+
+    async def test_short_test_case_id_raises_before_http(
+        self, mock_ctx: MagicMock, mock_client: AsyncMock
+    ) -> None:
+        with pytest.raises(ValueError, match="test_case_id"):
+            await list_test_record_attachments(
+                mock_ctx,
+                project_id="P",
+                test_run_id="TR-1",
+                test_case_id="TC-1",
+                iteration=0,
+                page_size=100,
+                page_number=1,
+            )
+
+        mock_client.get.assert_not_awaited()
+
+
 class TestGetWorkItemAttachmentContent:
     """``get_work_item_attachment_content`` tool."""
 
@@ -1416,6 +1573,87 @@ class TestGetWorkItemAttachmentContent:
         assert path == (
             "/projects/proj1/workitems/MCPT%20556/attachments/1%20shot.png/content"
         )
+
+
+class TestGetTestRecordAttachmentContent:
+    """``get_test_record_attachment_content`` tool."""
+
+    async def test_bitmap_happy_path_returns_image(
+        self, mock_ctx: MagicMock, mock_client: AsyncMock
+    ) -> None:
+        raw = b"\x89PNG\r\n\x1a\nfakepngbytes"
+        mock_client.get_bytes = AsyncMock(return_value=raw)
+
+        result = await get_test_record_attachment_content(
+            mock_ctx,
+            project_id="P",
+            test_run_id="TR-1",
+            test_case_id="P/TC-1",
+            iteration=0,
+            attachment_id="TC-1_shot.png",
+        )
+
+        assert isinstance(result, Image)
+        assert result.data == raw
+        assert result.to_image_content().mimeType == "image/png"
+        mock_client.get_bytes.assert_awaited_once_with(
+            "/projects/P/testruns/TR-1/testrecords/"
+            "P/TC-1/0/attachments/TC-1_shot.png/content",
+            max_bytes=5 * 1024 * 1024,
+        )
+
+    async def test_url_encodes_path_segments(
+        self, mock_ctx: MagicMock, mock_client: AsyncMock
+    ) -> None:
+        mock_client.get_bytes = AsyncMock(return_value=b"\x89PNG\r\n\x1a\npng")
+
+        await get_test_record_attachment_content(
+            mock_ctx,
+            project_id="My Proj",
+            test_run_id="Run/1",
+            test_case_id="Test Proj/TC/1",
+            iteration=7,
+            attachment_id="shot 1.png",
+        )
+
+        assert mock_client.get_bytes.call_args.args[0] == (
+            "/projects/My%20Proj/testruns/Run%2F1/testrecords/"
+            "Test%20Proj/TC%2F1/7/attachments/shot%201.png/content"
+        )
+
+    async def test_unsupported_extension_raises_before_fetch(
+        self, mock_ctx: MagicMock, mock_client: AsyncMock
+    ) -> None:
+        mock_client.get_bytes = AsyncMock()
+
+        with pytest.raises(ValueError, match="list_test_record_attachments"):
+            await get_test_record_attachment_content(
+                mock_ctx,
+                project_id="P",
+                test_run_id="TR-1",
+                test_case_id="P/TC-1",
+                iteration=0,
+                attachment_id="report.docx",
+            )
+
+        mock_client.get_bytes.assert_not_awaited()
+
+    async def test_short_test_case_id_raises_before_fetch(
+        self, mock_ctx: MagicMock, mock_client: AsyncMock
+    ) -> None:
+        mock_client.get_bytes = AsyncMock()
+
+        with pytest.raises(ValueError, match="test_case_id"):
+            await get_test_record_attachment_content(
+                mock_ctx,
+                project_id="P",
+                test_run_id="TR-1",
+                test_case_id="TC-1",
+                iteration=0,
+                attachment_id="shot.png",
+            )
+
+        mock_client.get_bytes.assert_not_awaited()
 
 
 class TestBuildDocumentAttachmentsPayload:
@@ -2830,7 +3068,8 @@ class TestCreateTestRecordAttachmentsHappyPath:
         mock_client.post_multipart = AsyncMock(return_value={"data": []})
 
         with pytest.raises(
-            RuntimeError, match=r"0 ids for 1 submitted.*list_test_records"
+            RuntimeError,
+            match=r"0 ids for 1 submitted.*list_test_record_attachments",
         ):
             await create_test_record_attachments(
                 mock_ctx,
