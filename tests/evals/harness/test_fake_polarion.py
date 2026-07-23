@@ -29,6 +29,9 @@ from evals.harness.fixtures import (
     PARENT_REQ_ID,
     POLARION_HOST,
     PROJECT,
+    RECORD_ATTACHMENT_ID,
+    RECORD_IMAGE_ATTACHMENT_CONTENT,
+    RECORD_IMAGE_ATTACHMENT_ID,
     SECTION_A_PART_ID,
     SEEDS,
     SPACE,
@@ -146,6 +149,44 @@ class TestReadRouting:
         items = _json(response)["data"]
         assert all(i["attributes"]["type"] == "heading" for i in items)
         assert len(items) == 2
+
+    def test_work_item_list_title_query_no_match_is_empty(self) -> None:
+        response = _get(
+            FakePolarion(),
+            f"/projects/{PROJECT}/workitems",
+            query='title:"Cache eviction policy"',
+        )
+        assert _json(response)["meta"]["totalCount"] == 0
+        assert _json(response)["data"] == []
+
+    def test_work_item_list_title_query_matches_seed(self) -> None:
+        response = _get(
+            FakePolarion(), f"/projects/{PROJECT}/workitems", query='title:"Section A"'
+        )
+        items = _json(response)["data"]
+        assert [item["id"] for item in items] == [f"{PROJECT}/{DOC_HEADING_ID}"]
+
+    def test_work_item_list_title_or_query_no_match_is_empty(self) -> None:
+        response = _get(
+            FakePolarion(),
+            f"/projects/{PROJECT}/workitems",
+            query="title:(Throughput target OR Error budget OR Retry policy)",
+        )
+        assert _json(response)["meta"]["totalCount"] == 0
+
+    def test_work_item_list_non_title_query_returns_all(self) -> None:
+        response = _get(
+            FakePolarion(),
+            f"/projects/{PROJECT}/workitems",
+            query="SQL:(module.id = 'x')",
+        )
+        assert _json(response)["meta"]["totalCount"] == len(SEEDS.work_items)
+
+    def test_work_item_list_empty_title_query_returns_all(self) -> None:
+        response = _get(
+            FakePolarion(), f"/projects/{PROJECT}/workitems", query="title:()"
+        )
+        assert _json(response)["meta"]["totalCount"] == len(SEEDS.work_items)
 
     def test_linked_work_items_empty_when_unlinked(self) -> None:
         response = _get(
@@ -1285,6 +1326,111 @@ class TestTestRecordMutations:
         assert "was not found" in _json(response)["errors"][0]["detail"]
 
 
+class TestTestRecordAttachmentReads:
+    _COLLECTION_PATH = (
+        f"/projects/{PROJECT}/testruns/{TEST_RUN_ID}"
+        f"/testrecords/{PROJECT}/{TESTCASE_ID}/0/attachments"
+    )
+    _CONTENT_PATH = f"{_COLLECTION_PATH}/{RECORD_IMAGE_ATTACHMENT_ID}/content"
+    _BASE_ID = f"{PROJECT}/{TEST_RUN_ID}/{PROJECT}/{TESTCASE_ID}/0"
+
+    def test_list_seeded_attachments(self) -> None:
+        fake = FakePolarion()
+        response = _get(fake, self._COLLECTION_PATH)
+
+        assert response.status_code == 200
+        assert [item["id"] for item in _json(response)["data"]] == [
+            f"{self._BASE_ID}/{RECORD_ATTACHMENT_ID}",
+            f"{self._BASE_ID}/{RECORD_IMAGE_ATTACHMENT_ID}",
+        ]
+
+    def test_list_relationships_author_only(self) -> None:
+        fake = FakePolarion()
+        response = _get(fake, self._COLLECTION_PATH)
+
+        assert response.status_code == 200
+        relationships = [
+            sorted(item["relationships"]) for item in _json(response)["data"]
+        ]
+        assert relationships == [["author"], ["author"]]
+
+    def test_created_upload_appears_in_subsequent_list(self) -> None:
+        fake = FakePolarion()
+        create = fake._dispatch(
+            _multipart_attachments_request(
+                self._COLLECTION_PATH,
+                resource={
+                    "data": [
+                        _attachment_entry(
+                            "fresh.txt", resource_type="testrecord_attachments"
+                        )
+                    ]
+                },
+                files=[("fresh.txt", b"x")],
+            )
+        )
+        assert create.status_code == 201
+
+        response = _get(fake, self._COLLECTION_PATH)
+        ids = [item["id"] for item in _json(response)["data"]]
+        assert f"{self._BASE_ID}/{TESTCASE_ID}_fresh.txt" in ids
+
+    def test_content_serves_seeded_bytes(self) -> None:
+        fake = FakePolarion()
+        response = _get(fake, self._CONTENT_PATH, headers=_BYTES_ACCEPT)
+
+        assert response.status_code == 200
+        assert response.content == RECORD_IMAGE_ATTACHMENT_CONTENT
+
+    def test_content_served_after_create(self) -> None:
+        fake = FakePolarion()
+        create = fake._dispatch(
+            _multipart_attachments_request(
+                self._COLLECTION_PATH,
+                resource={
+                    "data": [
+                        _attachment_entry(
+                            "fresh.png", resource_type="testrecord_attachments"
+                        )
+                    ]
+                },
+                files=[("fresh.png", b"x")],
+            )
+        )
+        assert create.status_code == 201
+
+        path = f"{self._COLLECTION_PATH}/{TESTCASE_ID}_fresh.png/content"
+        response = _get(fake, path, headers=_BYTES_ACCEPT)
+        assert response.status_code == 200
+        assert response.content == RECORD_IMAGE_ATTACHMENT_CONTENT
+
+    def test_content_json_only_accept_is_406(self) -> None:
+        fake = FakePolarion()
+        response = _get(
+            fake, self._CONTENT_PATH, headers={"Accept": "application/json"}
+        )
+
+        assert response.status_code == 406
+
+    def test_content_unseeded_attachment_is_404(self) -> None:
+        fake = FakePolarion()
+        path = f"{self._COLLECTION_PATH}/missing.png/content"
+        response = _get(fake, path, headers=_BYTES_ACCEPT)
+
+        assert response.status_code == 404
+
+    def test_content_unknown_test_case_is_404(self) -> None:
+        fake = FakePolarion()
+        path = (
+            f"/projects/{PROJECT}/testruns/{TEST_RUN_ID}"
+            f"/testrecords/{PROJECT}/MCPT-9999/0/attachments"
+            f"/{RECORD_IMAGE_ATTACHMENT_ID}/content"
+        )
+        response = _get(fake, path, headers=_BYTES_ACCEPT)
+
+        assert response.status_code == 404
+
+
 class TestTestRecordAttachmentMutations:
     _PATH = (
         f"/projects/{PROJECT}/testruns/{TEST_RUN_ID}"
@@ -1319,6 +1465,23 @@ class TestTestRecordAttachmentMutations:
         ]
         assert all(e["type"] == "testrecord_attachments" for e in data)
         assert all("links" in e and "attributes" not in e for e in data)
+
+    def test_post_duplicate_of_seeded_filename_is_409(self) -> None:
+        fake = FakePolarion()
+        response = fake._dispatch(
+            _multipart_attachments_request(
+                self._PATH,
+                resource={
+                    "data": [
+                        _attachment_entry(
+                            "fake-log.txt", resource_type="testrecord_attachments"
+                        )
+                    ]
+                },
+                files=[("fake-log.txt", b"x")],
+            )
+        )
+        assert response.status_code == 409
 
     def test_post_unseeded_run_is_404(self) -> None:
         fake = FakePolarion()

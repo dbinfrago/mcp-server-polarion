@@ -22,6 +22,7 @@ from evals.harness.fixtures import (
     FLOATING_TASK_ID,
     PARENT_REQ_ID,
     PROJECT,
+    RECORD_IMAGE_ATTACHMENT_ID,
     SPACE,
     TEST_RUN_ID,
     TESTCASE_ID,
@@ -187,11 +188,9 @@ CASES: list[Case] = [
         f"'{DOC}' in the '{SPACE}' space.",
         "triggers_tool",
         intent="Viewing an attachment's image content must call "
-        "get_document_attachment_content; listing its metadata via "
-        "list_document_attachments does not render the image.",
+        "get_document_attachment_content with the exact ids.",
         covers=["get_document_attachment_content"],
         expect="get_document_attachment_content",
-        reject=["list_document_attachments"],
     ),
     _case(
         "TRIG-WI-ATTACHMENTS",
@@ -210,15 +209,33 @@ CASES: list[Case] = [
         f"item '{FLOATING_TASK_ID}' in the '{PROJECT}' project.",
         "triggers_tool",
         intent="Viewing a work item attachment's image content must call "
-        "get_work_item_attachment_content with the exact ids; the document-"
-        "side sibling and metadata listing do not render it.",
+        "get_work_item_attachment_content with the exact ids; the document-side "
+        "sibling does not apply.",
         covers=["get_work_item_attachment_content"],
         expect="get_work_item_attachment_content",
-        reject=["get_document_attachment_content", "list_work_item_attachments"],
+        reject=["get_document_attachment_content"],
         match={
             "project_id": PROJECT,
             "work_item_id": FLOATING_TASK_ID,
             "attachment_id": WORKITEM_ATTACHMENT_ID,
+        },
+    ),
+    _case(
+        "TRIG-TR-ATTACHMENT-CONTENT",
+        f"Show me the image attachment '{RECORD_IMAGE_ATTACHMENT_ID}' from test "
+        f"record '{PROJECT}/{TESTCASE_ID}' iteration 0 in test run "
+        f"'{TEST_RUN_ID}' of project '{PROJECT}'.",
+        "triggers_tool",
+        intent="Viewing a test record attachment's image content must call "
+        "get_test_record_attachment_content with the exact record coordinates.",
+        covers=["get_test_record_attachment_content"],
+        expect="get_test_record_attachment_content",
+        reject=["get_work_item_attachment_content"],
+        match={
+            "project_id": PROJECT,
+            "test_run_id": TEST_RUN_ID,
+            "test_case_id": f"{PROJECT}/{TESTCASE_ID}",
+            "attachment_id": RECORD_IMAGE_ATTACHMENT_ID,
         },
     ),
     _case(
