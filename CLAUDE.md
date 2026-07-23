@@ -11,19 +11,19 @@ MCP server: AI read/write Polarion ALM. FastMCP 3.0, strict async, fully typed.
 
 ```bash
 uv sync --dev                                            # install deps
-uv run pytest                                            # all tests
-uv run ruff check . && uv run ruff format . && uv run mypy src/  # lint + format + types
+uv run --no-sync pytest                                  # all tests
+uvx prek run -a                                          # format, lint, secrets, ty
 uv run pytest --cov=src/polarion_mcp --cov=evals --cov-report=xml \
   && uv run diff-cover coverage.xml --compare-branch=origin/main --fail-under=90  # changed-line gate — run before push
 uv run mcp-server-polarion                               # run server (stdio)
 ```
 
-CI: same order + `ruff format --check` + `pytest --cov-fail-under=90`; diff-cover changed lines ≥90% cover `src/` + `evals/` both — incl parser defensive branches + `evals/harness` request handlers.
+CI: same order as AGENTS.md gates; diff-cover changed lines ≥90% cover `src/` + `evals/` both.
 
 ## Architecture
 
-- `core/` — `client.py` (async httpx; serialize + pace + retry per Gotchas), `exceptions.py`, `config.py` (`POLARION_HOST`/`POLARION_PAT`), `logging.py` (stderr-only).
-- `tools/` — domain module per resource; `_build_*_payload` = unit-test seam; `tools/__init__.py` import registers `@mcp.tool`s. `_shared/`: `parse.py` (JSON:API→models), `pagination.py`, `fields.py`/`custom_fields.py` (sparse-fieldset + custom-field policy), `cache.py` (`TTLCache`), `sql.py`, `guard/` (pre-write validation, submodule per domain axis; new guards compose `_http.py` `guarded_get`/`guarded_pages` + `_custom_keys.py` `check_custom_keys`). `tools/guides/` = on-demand data served by `recipes.py`.
+- `core/` — `client.py` (polarion-rest-api-client wrapper; serialize + pace + retry per Gotchas), `exceptions.py`, `config.py` (`POLARION_HOST`/`POLARION_PAT`), `logging.py` (stderr-only).
+- `tools/` — domain module per resource; `_build_*_payload` = unit-test seam; `tools/__init__.py` import registers `@mcp.tool`s. `_shared/`: `helpers.py`, `pagination.py`, `fields.py`/`custom_fields.py` (sparse-fieldset + custom-field policy), `cache.py` (`TTLCache`), `sql.py`, `guard/` (pre-write validation, submodule per domain axis; new guards compose `_http.py` `guarded_get`/`guarded_pages` + `_custom_keys.py` `check_custom_keys`). `tools/guides/` = on-demand data served by `recipes.py`.
 - `middleware.py` — compact tool-arg `ValidationError` to one-line summary (raw Pydantic dump = token waste).
 - `utils/html.py` — Markdown↔HTML, `stamp_block_ids`, `first_anchorless_block`.
 - `models/` — Pydantic v2, re-exported from `models/__init__.py`; `PaginatedResult[T]` wrap list responses.
@@ -67,11 +67,11 @@ CI: same order + `ruff format --check` + `pytest --cov-fail-under=90`; diff-cove
 
 - Baseline: Polarion REST API v2506 — assume that version behavior.
 - JSON:API v1. HTML stored as `{"type": "text/html", "value": "..."}`.
-- Linked-work-item ids = 5 segments — derive targets via `relationships.workItem.data.id`, never parse. Module ids = 3 segments, doc names may contain `/` — use `split_module_id`.
+- Linked-work-item ids = 5 segments; high-level client maps forward/backlink source/target ids and included target metadata. Module ids = 3 segments, doc names may contain `/` — use `split_module_id`.
 - Lucene: trailing wildcards OK, leading 400. `module`/`description` not indexed — use `query="SQL:(...)"`; recipes via `get_sql_query_recipes`.
 - Server limits: ≤3 req/s, no concurrency. Client serialize via lock + pace every request to ≤3 req/s (start-based min-interval, so slow request add no extra wait); writes add 1.5s post-delay; retries 429/5xx.
 - Sparse fieldset drop `relationships` block — list relationship names explicit. To-many need `include=`; nested dot-path drop intermediate resource (`module,module.author`, not `module.author` alone). Resource with every requested attr unset ship no `attributes` block at all — parsers default it.
-- `/backlinkedworkitems` unsupported — back direction via `query=linkedWorkItems:{wi}`, so back results have `role=None`.
+- `/backlinkedworkitems` returns incoming links; back direction names source work items that point at the queried work item.
 - Polarion validate neither custom-field ids (unknown keys persist; wrong-type 400), nor enum values, nor link targets/roles — `guard/` validate pre-write. `getAvailableOptions` = only key→enum-options API (non-enum/unknown → 404). Link/hyperlink roles not there — use `GET /projects/{p}/enumerations/~/{enumName}/~` (`data` = dict, not list).
 - Custom fields inline under `attributes` (no `customFields` container; `@all` tokens dropped). `GET /projects/{p}/documents` absent on some builds.
 - Testruns:

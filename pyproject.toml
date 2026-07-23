@@ -69,10 +69,7 @@ evals = [
 ]
 
 [tool.uv.sources]
-# ponytail: local editable source consuming the PART A library fixes
-# (backlinks, include/name-resolution, comments, project listing) until a
-# release carrying them is published; machine-specific, do not ship to main.
-polarion-rest-api-client = { path = "../polarion-rest-api-client", editable = true }
+polarion-rest-api-client = { git = "https://github.com/dbinfrago/polarion-rest-api-client.git", branch = "mcp-support-fixes" }
 
 [tool.setuptools_scm]
 local_scheme = "no-local-version"
@@ -114,9 +111,8 @@ include = ["src/polarion_mcp"]
 
 [tool.ty.environment]
 python-version = "3.13"
-# ty does not follow setuptools' MetaPathFinder editable install; point it at
-# the sibling library source so imports resolve. Pairs with the local editable
-# [tool.uv.sources] entry; both are temporary until a release is published.
+# ty does not resolve uv git sources in this workspace; point it at the sibling
+# checkout used to develop the MCP support branch.
 extra-paths = ["../polarion-rest-api-client"]
 
 [tool.pytest.ini_options]
