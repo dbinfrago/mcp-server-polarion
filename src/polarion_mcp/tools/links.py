@@ -9,13 +9,12 @@ import logging
 from typing import Literal, cast
 
 from fastmcp import Context
+from polarion_rest_api_client import data_models as dm
 from polarion_rest_api_client.open_api_client.api.linked_work_items import (
     delete_linked_work_items,
-    get_linked_work_items,
     patch_linked_work_item,
     post_linked_work_items,
 )
-from polarion_rest_api_client.open_api_client.api.work_items import get_work_items
 from polarion_rest_api_client.open_api_client.models import (
     LinkedworkitemsListDeleteRequest,
     LinkedworkitemsListPostRequest,
@@ -23,7 +22,7 @@ from polarion_rest_api_client.open_api_client.models import (
 )
 from pydantic import Field
 
-from polarion_mcp.core.client import PolarionClient
+from polarion_mcp.core.client import PolarionClient, translate_library_errors
 from polarion_mcp.models import (
     JsonValue,
     PaginatedResult,
@@ -39,7 +38,6 @@ from polarion_mcp.server import mcp
 from polarion_mcp.tools._shared.errors import translate_polarion_errors
 from polarion_mcp.tools._shared.fields import (
     MAX_BULK_ITEMS,
-    WORK_ITEM_LIST_FIELDS,
 )
 from polarion_mcp.tools._shared.guard import (
     guard_work_item_link_roles,
@@ -48,25 +46,14 @@ from polarion_mcp.tools._shared.guard import (
 )
 from polarion_mcp.tools._shared.helpers import (
     encode_path_segment,
+    extract_created_full_ids,
     get_client,
     safe_str,
-    validate_work_item_id_for_lucene,
 )
 from polarion_mcp.tools._shared.pagination import (
     DEFAULT_PAGE_SIZE,
-    make_page,
+    make_page_from_flag,
 )
-from polarion_mcp.tools._shared.parse import (
-    as_dict,
-    extract_created_full_ids,
-    extract_relationship_id,
-    extract_short_id,
-    parse_included_work_item_map,
-    parse_work_item_summaries,
-    split_module_id,
-    summary_to_back_link,
-)
-from polarion_mcp.tools._shared.read import read_page
 
 logger = logging.getLogger("polarion_mcp.tools.links")
 
@@ -167,66 +154,27 @@ def _build_update_link_payload(
     return link_id, tgt_proj, payload
 
 
-def _parse_work_item_links(
-    response: dict[str, object],
+def _work_item_link(
+    link: dm.WorkItemLink,
     *,
     direction: Literal["forward", "back"],
-) -> list[WorkItemLink]:
-    """Parse linked work items into ``WorkItemLink``s; target id from
-    ``relationships.workItem.data.id``, never parse composite id.
-    """
-    work_item_map = parse_included_work_item_map(response)
-
-    items: list[WorkItemLink] = []
-    data = response.get("data", [])
-    if not isinstance(data, list):
-        return items
-
-    for item in data:
-        if not isinstance(item, dict):
-            continue
-        attributes = as_dict(item.get("attributes"))
-
-        role = safe_str(attributes.get("role", ""))
-        suspect = bool(attributes.get("suspect", False))
-
-        # Derive target via relationships, never parse 5-segment id.
-        relationships = as_dict(item.get("relationships"))
-        work_item_full_id = extract_relationship_id(relationships, "workItem")
-        work_item_id = extract_short_id(work_item_full_id)
-        if not work_item_id:
-            continue
-
-        title = ""
-        work_item_type = ""
-        work_item_status = ""
-        space_id = ""
-        document_name = ""
-        work_item = work_item_map.get(work_item_full_id, {})
-        work_item_attrs = work_item.get("attributes", {})
-        if isinstance(work_item_attrs, dict):
-            title = safe_str(work_item_attrs.get("title", ""))
-            work_item_type = safe_str(work_item_attrs.get("type", ""))
-            work_item_status = safe_str(work_item_attrs.get("status", ""))
-        work_item_rels = as_dict(work_item.get("relationships"))
-        space_id, document_name = split_module_id(
-            extract_relationship_id(work_item_rels, "module")
-        )
-
-        items.append(
-            WorkItemLink(
-                id=work_item_id,
-                title=title,
-                role=role,
-                direction=direction,
-                suspect=suspect,
-                type=work_item_type,
-                status=work_item_status,
-                space_id=space_id,
-                document_name=document_name,
-            )
-        )
-    return items
+) -> WorkItemLink:
+    work_item_id = (
+        link.primary_work_item_id
+        if direction == "back"
+        else link.secondary_work_item_id
+    )
+    return WorkItemLink(
+        id=safe_str(work_item_id),
+        title="",
+        role=safe_str(link.role) or None,
+        direction=direction,
+        suspect=bool(link.suspect),
+        type="",
+        status="",
+        space_id="",
+        document_name="",
+    )
 
 
 async def _get_forward_link_page(
@@ -238,32 +186,33 @@ async def _get_forward_link_page(
     page_number: int,
 ) -> PaginatedResult[WorkItemLink]:
     """Fetch one page of forward (outgoing) links."""
-    with translate_polarion_errors(
-        action="access linked work items",
-        not_found=(
-            f"Work item '{work_item_id}' not found in project "
-            f"'{project_id}'. "
-            "Use `list_work_items` to discover valid IDs."
+    with (
+        translate_polarion_errors(
+            action="access linked work items",
+            not_found=(
+                f"Work item '{work_item_id}' not found in project "
+                f"'{project_id}'. "
+                "Use `list_work_items` to discover valid IDs."
+            ),
+            runtime_detail=f"get linked work items for '{work_item_id}'",
         ),
-        runtime_detail=f"get linked work items for '{work_item_id}'",
+        translate_library_errors(),
     ):
-        response = await read_page(
-            client,
-            get_linked_work_items.asyncio_detailed,
-            encode_path_segment(project_id),
-            encode_path_segment(work_item_id),
-            fields={
-                "fields[linkedworkitems]": "@all",
-                "fields[workitems]": WORK_ITEM_LIST_FIELDS,
-            },
-            include="workItem",
+        links, has_more = await client.project(
+            project_id
+        ).work_items.links.async_get_multi(
+            work_item_id,
+            fields={"linkedworkitems": "@all"},
             page_size=page_size,
             page_number=page_number,
         )
 
-    items = _parse_work_item_links(response, direction="forward")
-
-    return make_page(items, response, page_number, page_size)
+    return make_page_from_flag(
+        [_work_item_link(link, direction="forward") for link in links],
+        has_more=has_more,
+        page_number=page_number,
+        page_size=page_size,
+    )
 
 
 async def _get_back_link_page(
@@ -274,31 +223,34 @@ async def _get_back_link_page(
     page_size: int,
     page_number: int,
 ) -> PaginatedResult[WorkItemLink]:
-    """Fetch one page of back (incoming) links via Lucene query."""
-    validate_work_item_id_for_lucene(work_item_id)
-    with translate_polarion_errors(
-        action="access linked work items",
-        not_found=(
-            f"Work item '{work_item_id}' not found in project "
-            f"'{project_id}'. "
-            "Use `list_work_items` to discover valid IDs."
+    """Fetch one page of back (incoming) links."""
+    with (
+        translate_polarion_errors(
+            action="access linked work items",
+            not_found=(
+                f"Work item '{work_item_id}' not found in project "
+                f"'{project_id}'. "
+                "Use `list_work_items` to discover valid IDs."
+            ),
+            runtime_detail=f"get backlinks for work item '{work_item_id}'",
         ),
-        runtime_detail=f"Backlink query failed for work item '{work_item_id}'",
+        translate_library_errors(),
     ):
-        response = await read_page(
-            client,
-            get_work_items.asyncio_detailed,
-            encode_path_segment(project_id),
-            fields={"fields[workitems]": WORK_ITEM_LIST_FIELDS},
-            query=f"linkedWorkItems:{work_item_id}",
+        links, has_more = await client.project(
+            project_id
+        ).work_items.links.async_get_backlinks(
+            work_item_id,
+            fields={"linkedworkitems": "@all"},
             page_size=page_size,
             page_number=page_number,
         )
 
-    summaries = parse_work_item_summaries(response.get("data", []))
-    items = [summary_to_back_link(s) for s in summaries]
-
-    return make_page(items, response, page_number, page_size)
+    return make_page_from_flag(
+        [_work_item_link(link, direction="back") for link in links],
+        has_more=has_more,
+        page_number=page_number,
+        page_size=page_size,
+    )
 
 
 @mcp.tool(
@@ -316,9 +268,9 @@ async def list_work_item_links(  # noqa: PLR0913
 ) -> PaginatedResult[WorkItemLink]:
     """List a work item's links, one direction per call.
 
-    Forward carries role (parent, verifies, …) and suspect; back is a Lucene
-    fallback that drops role (always None) — recover it via forward on the
-    source.
+    Forward links name outgoing targets; back links name source work items that
+    point at this item. Target metadata fields stay empty; fetch the work item
+    details when needed.
     """
     client = get_client(ctx)
 

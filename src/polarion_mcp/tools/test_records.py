@@ -5,25 +5,22 @@
 
 from __future__ import annotations
 
-from typing import cast
+from datetime import datetime
+from typing import Final, cast
 
 from fastmcp import Context
+from polarion_rest_api_client import data_models as dm
 from polarion_rest_api_client.open_api_client.api.test_records import (
-    get_test_record as get_test_record_endpoint,
-)
-from polarion_rest_api_client.open_api_client.api.test_records import (
-    get_test_records,
     patch_test_records,
     post_test_records,
 )
 from polarion_rest_api_client.open_api_client.models import (
-    SparseFields,
     TestrecordsListPatchRequest,
     TestrecordsListPostRequest,
 )
-from polarion_rest_api_client.open_api_client.types import UNSET
 from pydantic import Field
 
+from polarion_mcp.core.client import translate_library_errors
 from polarion_mcp.core.exceptions import PolarionAuthError
 from polarion_mcp.models import (
     JsonValue,
@@ -39,8 +36,6 @@ from polarion_mcp.server import mcp
 from polarion_mcp.tools._shared.errors import translate_polarion_errors
 from polarion_mcp.tools._shared.fields import (
     MAX_BULK_ITEMS,
-    TEST_RECORD_DETAIL_FIELDS,
-    TEST_RECORD_LIST_FIELDS,
 )
 from polarion_mcp.tools._shared.guard import (
     guard_test_record_defect_targets,
@@ -49,23 +44,92 @@ from polarion_mcp.tools._shared.guard import (
 from polarion_mcp.tools._shared.helpers import (
     encode_path_segment,
     ensure_unique_ids,
+    extract_created_full_ids,
     get_client,
     qualify_work_item_id,
     reraise_with_item_context,
+    safe_str,
+    split_test_case_id,
 )
 from polarion_mcp.tools._shared.pagination import (
     DEFAULT_PAGE_SIZE,
-    make_page,
+    make_page_from_flag,
 )
-from polarion_mcp.tools._shared.parse import (
-    as_dict,
-    extract_created_full_ids,
-    parse_included_user_name_map,
-    parse_test_record_detail,
-    parse_test_record_summaries,
-    split_test_case_id,
+
+_LIST_TEST_RECORD_FIELDS: Final[str] = (
+    "testCase,iteration,result,executed,duration,executedBy,defect"
 )
-from polarion_mcp.tools._shared.read import get_one
+_LIST_FIELDS: Final[dict[str, str]] = {
+    "testrecords": _LIST_TEST_RECORD_FIELDS,
+    "users": "name",
+}
+_DETAIL_FIELDS: Final[dict[str, str]] = {"testrecords": "@all", "users": "name"}
+
+
+def _short_id(full_id: str) -> str:
+    return full_id.rsplit("/", maxsplit=1)[-1] if full_id else ""
+
+
+def _iso_datetime(value: datetime | None) -> str:
+    return value.isoformat() if value is not None else ""
+
+
+def _record_id(record: dm.TestRecord, *, project_id: str, test_run_id: str) -> str:
+    return (
+        f"{project_id}/{test_run_id}/{record.work_item_project_id}/"
+        f"{record.work_item_id}/{record.iteration}"
+    )
+
+
+def _test_case_id(record: dm.TestRecord) -> str:
+    return f"{record.work_item_project_id}/{record.work_item_id}"
+
+
+def _duration(record: dm.TestRecord) -> float:
+    return record.duration if record.duration >= 0 else 0.0
+
+
+def _text_content_value(text: dm.TextContent | None) -> str:
+    return safe_str(text.value) if text is not None else ""
+
+
+def _test_record_summary(
+    record: dm.TestRecord,
+    *,
+    project_id: str,
+    test_run_id: str,
+) -> TestRecordSummary:
+    attrs = dict(record.additional_attributes)
+    return TestRecordSummary(
+        id=_record_id(record, project_id=project_id, test_run_id=test_run_id),
+        test_case_id=_test_case_id(record),
+        iteration=record.iteration,
+        result=safe_str(record.result),
+        executed=_iso_datetime(record.executed),
+        duration=_duration(record),
+        executed_by_name=safe_str(attrs.get("executed_by_name", "")),
+        defect_id=safe_str(attrs.get("defect", "")),
+    )
+
+
+def _test_record_detail(
+    record: dm.TestRecord,
+    *,
+    project_id: str,
+    test_run_id: str,
+) -> TestRecordDetail:
+    return TestRecordDetail(
+        **_test_record_summary(
+            record,
+            project_id=project_id,
+            test_run_id=test_run_id,
+        ).model_dump(),
+        project_id=project_id,
+        test_run_id=test_run_id,
+        executed_by_id=_short_id(safe_str(record.executed_by)),
+        test_case_revision=safe_str(record.work_item_revision),
+        comment_html=_text_content_value(record.comment),
+    )
 
 
 def _build_test_record_resource(
@@ -406,34 +470,38 @@ async def list_test_records(  # noqa: PLR0913
     record_id; defect_id links the failure work item.
     """
     client = get_client(ctx)
-    fields = SparseFields.from_dict(
-        {
-            "fields[testrecords]": TEST_RECORD_LIST_FIELDS,
-            "fields[users]": "name",
-        }
-    )
-    with translate_polarion_errors(
-        action="list test records",
-        not_found=(
-            f"Test run '{test_run_id}' not found in project '{project_id}'. "
-            "Use `list_test_runs` to discover valid IDs."
+    with (
+        translate_polarion_errors(
+            action="list test records",
+            not_found=(
+                f"Test run '{test_run_id}' not found in project '{project_id}'. "
+                "Use `list_test_runs` to discover valid IDs."
+            ),
         ),
+        translate_library_errors(),
     ):
-        api_result = await get_test_records.asyncio_detailed(
-            encode_path_segment(project_id),
-            encode_path_segment(test_run_id),
-            client=client.api,
-            fields=fields,
+        records, has_more = await client.project(
+            project_id
+        ).test_runs.records.async_get_multi(
+            test_run_id,
+            fields=_LIST_FIELDS,
             include="executedBy",
-            test_result_id=result if result is not None else UNSET,
-            pagesize=page_size,
-            pagenumber=page_number,
+            test_result_id=result,
+            page_size=page_size,
+            page_number=page_number,
         )
-        response = client.unwrap(api_result).to_dict()
 
-    items = parse_test_record_summaries(response)
+    items = [
+        _test_record_summary(record, project_id=project_id, test_run_id=test_run_id)
+        for record in records
+    ]
 
-    return make_page(items, response, page_number, page_size)
+    return make_page_from_flag(
+        items,
+        has_more=has_more,
+        page_number=page_number,
+        page_size=page_size,
+    )
 
 
 @mcp.tool(
@@ -466,35 +534,32 @@ async def get_test_record(
     tc_project, tc_id = split_test_case_id(test_case_id)
 
     client = get_client(ctx)
-    with translate_polarion_errors(
-        action="access test record",
-        not_found=(
-            f"Test record for case '{test_case_id}' iteration {iteration} not "
-            f"found in test run '{test_run_id}' (project '{project_id}'). "
-            "Use `list_test_records` to discover valid coordinates."
+    not_found = (
+        f"Test record for case '{test_case_id}' iteration {iteration} not "
+        f"found in test run '{test_run_id}' (project '{project_id}'). "
+        "Use `list_test_records` to discover valid coordinates."
+    )
+    with (
+        translate_polarion_errors(
+            action="access test record",
+            not_found=not_found,
+            runtime_detail="get test record",
         ),
-        runtime_detail="get test record",
+        translate_library_errors(),
     ):
-        response = await get_one(
-            client,
-            get_test_record_endpoint.asyncio_detailed,
-            encode_path_segment(project_id),
-            encode_path_segment(test_run_id),
-            encode_path_segment(tc_project),
-            encode_path_segment(tc_id),
-            encode_path_segment(str(iteration)),
-            fields={
-                "fields[testrecords]": TEST_RECORD_DETAIL_FIELDS,
-                "fields[users]": "name",
-            },
+        record = await client.project(project_id).test_runs.records.async_get(
+            test_run_id,
+            tc_project,
+            tc_id,
+            iteration,
+            fields=_DETAIL_FIELDS,
             include="executedBy",
         )
+        if record is None:
+            raise ValueError(not_found)
 
-    data = as_dict(response.get("data"))
-
-    return parse_test_record_detail(
-        data,
+    return _test_record_detail(
+        record,
         project_id=project_id,
         test_run_id=test_run_id,
-        user_names=parse_included_user_name_map(response),
     )

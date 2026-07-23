@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from typing import Final
 from urllib.parse import quote
@@ -21,6 +21,7 @@ from polarion_mcp.core.client import PolarionClient
 # Ceiling for option lists in guard errors: full set beat list_*_enum_options
 # re-call, but pathological enum must not flood context.
 OPTION_LIST_LIMIT: Final[int] = 50
+_MODULE_ID_SEGMENTS: Final[int] = 3
 
 
 def get_client(ctx: Context) -> PolarionClient:
@@ -64,6 +65,141 @@ def safe_float(value: object) -> float:
     if isinstance(value, int | float) and not isinstance(value, bool):
         return float(value)
     return 0.0
+
+
+def as_dict(value: object) -> dict[str, object]:
+    """Narrow an arbitrary JSON value to a str-keyed dict, else empty."""
+    if isinstance(value, dict):
+        return {str(k): v for k, v in value.items()}
+    return {}
+
+
+def extract_relationship_id(
+    relationships: Mapping[str, object],
+    rel_name: str,
+) -> str:
+    """Named JSON:API relationship ``data.id``, or ``""`` if absent."""
+    rel = relationships.get(rel_name, {})
+    if isinstance(rel, dict):
+        inner = rel.get("data")
+        if isinstance(inner, dict):
+            return safe_str(inner.get("id", ""))
+    return ""
+
+
+def extract_relationship_ids(
+    relationships: Mapping[str, object],
+    rel_name: str,
+) -> list[str]:
+    """To-many JSON:API relationship ``data[].id`` list."""
+    rel = relationships.get(rel_name, {})
+    if not isinstance(rel, dict):
+        return []
+    data = rel.get("data")
+    if not isinstance(data, list):
+        return []
+    ids: list[str] = []
+    for entry in data:
+        if isinstance(entry, dict):
+            entry_id = safe_str(entry.get("id", ""))
+            if entry_id:
+                ids.append(entry_id)
+    return ids
+
+
+def split_module_id(module_full_id: str) -> tuple[str, str]:
+    """Split ``{proj}/{space}/{doc}`` into ``(space_id, document_name)``."""
+    if not module_full_id:
+        return ("", "")
+    parts = module_full_id.split("/", 2)
+    if len(parts) < _MODULE_ID_SEGMENTS:
+        return ("", "")
+    return (parts[1], parts[2])
+
+
+def extract_short_id(full_id: str) -> str:
+    """Strip path prefix from JSON:API id."""
+    return full_id.rsplit("/", maxsplit=1)[-1] if "/" in full_id else full_id
+
+
+def split_test_case_id(test_case_id: str) -> tuple[str, str]:
+    """Split full ``{project}/{WI-id}`` test_case_id; reject short form."""
+    if "/" not in test_case_id:
+        raise ValueError(
+            f"test_case_id '{test_case_id}' must be the full 'project/WI-id' "
+            "form returned by list_test_records, not the short work item ID."
+        )
+    project_id, work_item_id = test_case_id.split("/", 1)
+    return project_id, work_item_id
+
+
+def _collect_created_ids(response: dict[str, object]) -> list[str]:
+    data = response.get("data")
+    if not isinstance(data, list):
+        return []
+    ids: list[str] = []
+    for item in data:
+        if isinstance(item, dict):
+            full_id = safe_str(item.get("id", ""))
+            if full_id:
+                ids.append(full_id)
+    return ids
+
+
+def _guard_created_count(
+    ids: list[str], *, expected_count: int, list_tool: str
+) -> None:
+    if len(ids) != expected_count:
+        raise RuntimeError(
+            f"Polarion accepted the bulk create but returned {len(ids)} "
+            f"ids for {expected_count} submitted entries. The batch may be "
+            f"partially created; verify with {list_tool} before retrying."
+        )
+
+
+def extract_created_short_ids(
+    response: dict[str, object], *, expected_count: int, list_tool: str
+) -> list[str]:
+    """Short resource ids from bulk 201 response with count guard."""
+    ids = [extract_short_id(full_id) for full_id in _collect_created_ids(response)]
+    _guard_created_count(ids, expected_count=expected_count, list_tool=list_tool)
+    return ids
+
+
+def extract_created_full_ids(
+    response: dict[str, object], *, expected_count: int, list_tool: str
+) -> list[str]:
+    """Verbatim resource ids from bulk 201 response with count guard."""
+    ids = _collect_created_ids(response)
+    _guard_created_count(ids, expected_count=expected_count, list_tool=list_tool)
+    return ids
+
+
+def included_work_item_map(response: dict[str, object]) -> dict[str, dict[str, object]]:
+    """Full work-item id -> included resource dict from a JSON:API response."""
+    items: dict[str, dict[str, object]] = {}
+    included = response.get("included", [])
+    if isinstance(included, list):
+        for entry in included:
+            if isinstance(entry, dict) and entry.get("type") == "workitems":
+                items[safe_str(entry.get("id", ""))] = as_dict(entry)
+    return items
+
+
+def included_user_name_map(response: dict[str, object]) -> dict[str, str]:
+    """User id -> display name from included ``users`` resources."""
+    users: dict[str, str] = {}
+    included = response.get("included", [])
+    if isinstance(included, list):
+        for entry in included:
+            if isinstance(entry, dict) and entry.get("type") == "users":
+                user_id = safe_str(entry.get("id", ""))
+                if not user_id:
+                    continue
+                attrs = entry.get("attributes", {})
+                name = attrs.get("name", "") if isinstance(attrs, dict) else ""
+                users[user_id] = safe_str(name)
+    return users
 
 
 def encode_path_segment(segment: str) -> str:
@@ -124,13 +260,23 @@ def reraise_with_item_context(index: int, item_id: str) -> Iterator[None]:
 
 __all__: list[str] = [
     "OPTION_LIST_LIMIT",
+    "as_dict",
     "encode_path_segment",
     "ensure_unique_ids",
+    "extract_created_full_ids",
+    "extract_created_short_ids",
+    "extract_relationship_id",
+    "extract_relationship_ids",
+    "extract_short_id",
     "format_option_list",
     "get_client",
+    "included_user_name_map",
+    "included_work_item_map",
     "qualify_work_item_id",
     "reraise_with_item_context",
     "safe_float",
     "safe_str",
+    "split_module_id",
+    "split_test_case_id",
     "validate_work_item_id_for_lucene",
 ]

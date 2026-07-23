@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from typing import Final, Literal, cast
 
 from fastmcp import Context
+from polarion_rest_api_client import data_models as dm
 from polarion_rest_api_client.open_api_client.api.document_parts import (
     get_document_parts,
 )
@@ -18,13 +19,9 @@ from polarion_rest_api_client.open_api_client.api.documents import (
     copy_document as copy_document_endpoint,
 )
 from polarion_rest_api_client.open_api_client.api.documents import (
-    get_document as get_document_endpoint,
-)
-from polarion_rest_api_client.open_api_client.api.documents import (
     patch_document,
     post_documents,
 )
-from polarion_rest_api_client.open_api_client.api.work_items import get_work_items
 from polarion_rest_api_client.open_api_client.models import (
     CopyDocumentRequestBody,
     DocumentsListPostRequest,
@@ -33,7 +30,7 @@ from polarion_rest_api_client.open_api_client.models import (
 from polarion_rest_api_client.open_api_client.types import UNSET
 from pydantic import Field
 
-from polarion_mcp.core.client import PolarionClient
+from polarion_mcp.core.client import PolarionClient, translate_library_errors
 from polarion_mcp.core.exceptions import PolarionError
 from polarion_mcp.models import (
     MAX_BODY_HTML_LEN,
@@ -48,12 +45,7 @@ from polarion_mcp.models import (
     PaginatedResult,
 )
 from polarion_mcp.server import mcp
-from polarion_mcp.tools._shared.cache import (
-    DiscoveredDocument,
-    get_cached_documents,
-    invalidate_documents_cache,
-    store_cached_documents,
-)
+from polarion_mcp.tools._shared.cache import invalidate_documents_cache
 from polarion_mcp.tools._shared.custom_fields import (
     STANDARD_DOCUMENT_ATTRIBUTES,
     extract_custom_fields,
@@ -72,26 +64,21 @@ from polarion_mcp.tools._shared.guard import (
     reject_any_scheme_refs,
 )
 from polarion_mcp.tools._shared.helpers import (
+    as_dict,
     encode_path_segment,
+    extract_relationship_id,
+    extract_short_id,
     get_client,
+    included_work_item_map,
     safe_str,
+    split_module_id,
 )
 from polarion_mcp.tools._shared.pagination import (
     DEFAULT_PAGE_SIZE,
-    compute_has_more,
-    extract_total_count,
     make_page,
+    make_page_from_flag,
 )
-from polarion_mcp.tools._shared.parse import (
-    as_dict,
-    extract_relationship_id,
-    extract_short_id,
-    parse_included_user_name_map,
-    parse_included_work_item_map,
-    split_module_id,
-)
-from polarion_mcp.tools._shared.read import get_one, read_page
-from polarion_mcp.tools._shared.sql import one_heading_per_document_sql
+from polarion_mcp.tools._shared.read import read_page
 from polarion_mcp.utils import (
     first_anchorless_block,
     html_to_markdown,
@@ -315,110 +302,52 @@ def _decorate_wikiblock(content: str) -> str:
     return f"```{macro}\n{body}\n```"
 
 
-@dataclass(frozen=True, slots=True)
-class _DocumentMeta:
-    """Document attributes + editor user ids; ids = join keys into included
-    ``users`` for display names, surfaced short-form for requery too.
-    """
-
-    type: str = ""
-    status: str = ""
-    updated: str = ""
-    author_id: str = ""
-    last_updated_by_id: str = ""
+def _document_attrs(document: dm.Document) -> dict[str, object]:
+    attrs = dict(document.additional_properties)
+    attrs.setdefault("title", document.title or "")
+    attrs.setdefault("type", document.type or "")
+    attrs.setdefault("status", document.status or "")
+    return attrs
 
 
-def _extract_document_from_module(
-    resource: object,
-    documents: dict[tuple[str, str], _DocumentMeta],
-) -> None:
-    """Record an included ``module`` resource as (space_id, document_name) → meta.
-
-    Attributes/relationships only present because discovery name them in
-    ``fields[documents]``; plain ``module`` relationship carry id only.
-    """
-    if not isinstance(resource, dict) or resource.get("type") != "documents":
-        return
-    space_id, document_name = split_module_id(safe_str(resource.get("id", "")))
-    if not space_id or not document_name:
-        return
-    attrs = as_dict(resource.get("attributes"))
-    relationships = as_dict(resource.get("relationships"))
-    documents[(space_id, document_name)] = _DocumentMeta(
-        type=safe_str(attrs.get("type", "")),
-        status=safe_str(attrs.get("status", "")),
+def _document_summary(document: dm.Document) -> DocumentSummary:
+    attrs = _document_attrs(document)
+    return DocumentSummary(
+        space_id=safe_str(document.module_folder),
+        document_name=safe_str(document.module_name),
+        type=safe_str(document.type),
+        status=safe_str(document.status),
         updated=safe_str(attrs.get("updated", "")),
-        author_id=extract_relationship_id(relationships, "author"),
-        last_updated_by_id=extract_relationship_id(relationships, "updatedBy"),
+        author_name=safe_str(attrs.get("author_name", "")),
+        last_updated_by_name=safe_str(attrs.get("updated_by_name", "")),
     )
 
 
-async def _discover_documents(
-    client: PolarionClient,
-    project_id: str,
-) -> list[DiscoveredDocument]:
-    """Discover every document in *project_id* with display metadata; TTL-cached.
-
-    ``GROUP BY mod.c_uri`` SQL collapse headings to one per document (pages of
-    documents, not headings). ``module`` must be listed alongside its dot-path
-    includes — dot-path alone drop the intermediate resource.
-    """
-    cached = get_cached_documents(project_id)
-    if cached is not None:
-        return cached
-
-    query = one_heading_per_document_sql(project_id)
-
-    documents: dict[tuple[str, str], _DocumentMeta] = {}
-    user_names: dict[str, str] = {}
-    page_number = 1
-
-    while True:
-        response = await read_page(
-            client,
-            get_work_items.asyncio_detailed,
-            encode_path_segment(project_id),
-            fields={
-                "fields[workitems]": "module",
-                "fields[documents]": "type,status,updated,author,updatedBy",
-                "fields[users]": "name",
-            },
-            include="module,module.author,module.updatedBy",
-            query=query,
-            page_size=DEFAULT_PAGE_SIZE,
-            page_number=page_number,
-        )
-        data = response.get("data", [])
-        if not isinstance(data, list) or not data:
-            break
-
-        included = response.get("included", [])
-        if isinstance(included, list):
-            for resource in included:
-                _extract_document_from_module(resource, documents)
-        user_names.update(parse_included_user_name_map(response))
-
-        raw_total = extract_total_count(response)
-        if not compute_has_more(
-            response, raw_total, page_number, DEFAULT_PAGE_SIZE, len(data)
-        ):
-            break
-        page_number += 1
-
-    sorted_docs = sorted(
-        DiscoveredDocument(
-            space_id=space,
-            document_name=name,
-            type=meta.type,
-            status=meta.status,
-            updated=meta.updated,
-            author_name=user_names.get(meta.author_id, ""),
-            last_updated_by_name=user_names.get(meta.last_updated_by_id, ""),
-        )
-        for (space, name), meta in documents.items()
+def _document_detail(document: dm.Document, *, include_content: bool) -> DocumentDetail:
+    attrs = _document_attrs(document)
+    custom_attrs = {
+        key: value
+        for key, value in attrs.items()
+        if key not in {"author", "author_name", "updated_by", "updated_by_name"}
+    }
+    content_html = ""
+    if include_content and document.home_page_content is not None:
+        content_html = safe_str(document.home_page_content.value)
+    return DocumentDetail(
+        title=safe_str(document.title),
+        type=safe_str(document.type),
+        status=safe_str(document.status),
+        created=safe_str(attrs.get("created", "")),
+        updated=safe_str(attrs.get("updated", "")),
+        author_id=extract_short_id(safe_str(attrs.get("author", ""))),
+        author_name=safe_str(attrs.get("author_name", "")),
+        last_updated_by_id=extract_short_id(safe_str(attrs.get("updated_by", ""))),
+        last_updated_by_name=safe_str(attrs.get("updated_by_name", "")),
+        content_html=content_html,
+        auto_suspect=bool(attrs.get("autoSuspect", False)),
+        uses_outline_numbering=bool(attrs.get("usesOutlineNumbering", False)),
+        custom_fields=extract_custom_fields(custom_attrs, STANDARD_DOCUMENT_ATTRIBUTES),
     )
-    store_cached_documents(project_id, sorted_docs)
-    return sorted_docs
 
 
 def _extract_first_resource_id(response: dict[str, object]) -> str | None:
@@ -573,45 +502,40 @@ async def list_documents(
 
     Returns space_id + document_name — the inputs to every other document
     tool — plus type, status, updated, and creator/editor display names.
-    Use get_document for author/editor ids. Discovery scan cached 60s.
+    Use get_document for author/editor ids.
     """
     client = get_client(ctx)
 
-    with translate_polarion_errors(
-        action="list documents",
-        not_found=(
-            f"Project '{project_id}' not found. "
-            "Use `list_projects` to discover valid project IDs."
+    with (
+        translate_polarion_errors(
+            action="list documents",
+            not_found=(
+                f"Project '{project_id}' not found. "
+                "Use `list_projects` to discover valid project IDs."
+            ),
+            runtime_detail=f"list documents for project '{project_id}'",
         ),
-        runtime_detail=f"list documents for project '{project_id}'",
+        translate_library_errors(),
     ):
-        documents = await _discover_documents(client, project_id)
-
-    total = len(documents)
-
-    start = (page_number - 1) * page_size
-    end = start + page_size
-    page_slice = documents[start:end]
-
-    items = [
-        DocumentSummary(
-            space_id=doc.space_id,
-            document_name=doc.document_name,
-            type=doc.type,
-            status=doc.status,
-            updated=doc.updated,
-            author_name=doc.author_name,
-            last_updated_by_name=doc.last_updated_by_name,
+        documents, has_more = await client.project(
+            project_id
+        ).documents.async_get_multi(
+            fields={
+                "documents": (
+                    "moduleName,moduleFolder,type,status,updated,author,updatedBy"
+                ),
+                "users": "name",
+            },
+            include="author,updatedBy",
+            page_size=page_size,
+            page_number=page_number,
         )
-        for doc in page_slice
-    ]
 
-    return PaginatedResult[DocumentSummary](
-        items=items,
-        total_count=total,
-        page=page_number,
+    return make_page_from_flag(
+        [_document_summary(document) for document in documents],
+        has_more=has_more,
+        page_number=page_number,
         page_size=page_size,
-        has_more=end < total,
     )
 
 
@@ -645,59 +569,32 @@ async def get_document(
     client = get_client(ctx)
 
     # ``@all`` token: explicit field list silently drop inline customs here.
-    with translate_polarion_errors(
-        action="access document",
-        not_found=(
-            f"Document '{document_name}' not found in space "
-            f"'{space_id}' of project '{project_id}'. "
-            "Use `list_documents` to verify the space ID and document name."
+    with (
+        translate_polarion_errors(
+            action="access document",
+            not_found=(
+                f"Document '{document_name}' not found in space "
+                f"'{space_id}' of project '{project_id}'. "
+                "Use `list_documents` to verify the space ID and document name."
+            ),
+            runtime_detail=f"get document '{document_name}'",
         ),
-        runtime_detail=f"get document '{document_name}'",
+        translate_library_errors(),
     ):
-        response = await get_one(
-            client,
-            get_document_endpoint.asyncio_detailed,
-            encode_path_segment(project_id),
-            encode_path_segment(space_id),
-            encode_path_segment(document_name),
-            fields={
-                "fields[documents]": DOCUMENT_DETAIL_FIELDS,
-                "fields[users]": "name",
-            },
+        document = await client.project(project_id).documents.async_get(
+            space_id,
+            document_name,
+            fields={"documents": DOCUMENT_DETAIL_FIELDS, "users": "name"},
             include="author,updatedBy",
         )
+        if document is None:
+            raise ValueError(
+                f"Document '{document_name}' not found in space "
+                f"'{space_id}' of project '{project_id}'. "
+                "Use `list_documents` to verify the space ID and document name."
+            )
 
-    data = as_dict(response.get("data"))
-    attributes = as_dict(data.get("attributes"))
-    relationships = as_dict(data.get("relationships"))
-    # ids = join keys into included users; surfaced short-form for requery too.
-    user_names = parse_included_user_name_map(response)
-    author_full = extract_relationship_id(relationships, "author")
-    last_updated_by_full = extract_relationship_id(relationships, "updatedBy")
-
-    content_html = ""
-    if include_home_page_content_html:
-        # Verbatim {type,value} so it round-trip through update_document.
-        content_obj = attributes.get("homePageContent", {})
-        if isinstance(content_obj, dict):
-            content_html = safe_str(content_obj.get("value", ""))
-
-    detail = DocumentDetail(
-        title=safe_str(attributes.get("title", "")),
-        type=safe_str(attributes.get("type", "")),
-        status=safe_str(attributes.get("status", "")),
-        created=safe_str(attributes.get("created", "")),
-        updated=safe_str(attributes.get("updated", "")),
-        author_id=extract_short_id(author_full),
-        author_name=user_names.get(author_full, ""),
-        last_updated_by_id=extract_short_id(last_updated_by_full),
-        last_updated_by_name=user_names.get(last_updated_by_full, ""),
-        content_html=content_html,
-        auto_suspect=bool(attributes.get("autoSuspect", False)),
-        uses_outline_numbering=bool(attributes.get("usesOutlineNumbering", False)),
-        custom_fields=extract_custom_fields(attributes, STANDARD_DOCUMENT_ATTRIBUTES),
-    )
-    return detail
+    return _document_detail(document, include_content=include_home_page_content_html)
 
 
 @mcp.tool(
@@ -746,7 +643,7 @@ async def read_document_parts(  # noqa: PLR0913
             page_number=page_number,
         )
 
-    work_item_map = parse_included_work_item_map(response)
+    work_item_map = included_work_item_map(response)
 
     data = response.get("data", [])
     items: list[DocumentPart] = []
@@ -808,25 +705,30 @@ async def _resolve_document_type(
     """Resolve the ``type`` axis the custom-field guard key on. Run on dry_run
     too, so preview raise same not-found / auth errors as real write.
     """
-    with translate_polarion_errors(
-        action="read document",
-        not_found=(
-            f"Document '{document_name}' not found in space '{space_id}' of project "
-            f"'{project_id}'. Use `list_documents` to verify the space ID and name."
+    with (
+        translate_polarion_errors(
+            action="read document",
+            not_found=(
+                f"Document '{document_name}' not found in space '{space_id}' "
+                f"of project '{project_id}'. Use `list_documents` to verify "
+                "the space ID and name."
+            ),
+            runtime_detail="read document type for guard",
         ),
-        runtime_detail="read document type for guard",
+        translate_library_errors(),
     ):
-        response = await get_one(
-            client,
-            get_document_endpoint.asyncio_detailed,
-            encode_path_segment(project_id),
-            encode_path_segment(space_id),
-            encode_path_segment(document_name),
-            fields={"fields[documents]": "type"},
+        document = await client.project(project_id).documents.async_get(
+            space_id,
+            document_name,
+            fields={"documents": "type"},
         )
-    data = response.get("data", {})
-    attrs = data.get("attributes", {}) if isinstance(data, dict) else {}
-    doc_type = safe_str(attrs.get("type", "")) if isinstance(attrs, dict) else ""
+        if document is None:
+            raise ValueError(
+                f"Document '{document_name}' not found in space '{space_id}' "
+                f"of project '{project_id}'. Use `list_documents` to verify "
+                "the space ID and name."
+            )
+    doc_type = safe_str(document.type)
     if not doc_type:
         raise RuntimeError(
             f"Document '{space_id}/{document_name}' in project '{project_id}' has no "

@@ -53,13 +53,17 @@ from polarion_mcp.models import (
 from polarion_mcp.server import mcp
 from polarion_mcp.tools._shared.errors import translate_polarion_errors
 from polarion_mcp.tools._shared.fields import ATTACHMENT_LIST_FIELDS
-from polarion_mcp.tools._shared.helpers import encode_path_segment, get_client
-from polarion_mcp.tools._shared.pagination import DEFAULT_PAGE_SIZE
-from polarion_mcp.tools._shared.parse import (
+from polarion_mcp.tools._shared.helpers import (
+    as_dict,
+    encode_path_segment,
     extract_created_short_ids,
-    parse_attachments_page,
+    extract_relationship_id,
+    get_client,
+    included_user_name_map,
+    safe_str,
     split_test_case_id,
 )
+from polarion_mcp.tools._shared.pagination import DEFAULT_PAGE_SIZE, make_page
 from polarion_mcp.tools._shared.read import read_page
 
 # Upload cap breach is not a Polarion status the CM maps by default.
@@ -138,6 +142,38 @@ def _looks_like_svg(text: str) -> bool:
     """Markup prefix after BOM/whitespace strip — reject binary payloads."""
     head = text.lstrip("\ufeff \t\r\n")[:10].lower()
     return head.startswith(_SVG_PREFIXES)
+
+
+def _parse_attachment(
+    item: dict[str, object], user_names: dict[str, str]
+) -> Attachment:
+    attributes = as_dict(item.get("attributes"))
+    relationships = as_dict(item.get("relationships"))
+    length = attributes.get("length", 0)
+    if not isinstance(length, int):
+        length = 0
+    author_full = extract_relationship_id(relationships, "author")
+    return Attachment(
+        id=safe_str(attributes.get("id", "")),
+        file_name=safe_str(attributes.get("fileName", "")),
+        title=safe_str(attributes.get("title", "")),
+        length=length,
+        updated=safe_str(attributes.get("updated", "")),
+        author_name=user_names.get(author_full, ""),
+    )
+
+
+def _parse_attachments_page(
+    response: dict[str, object], page_number: int, page_size: int
+) -> PaginatedResult[Attachment]:
+    user_names = included_user_name_map(response)
+    items: list[Attachment] = []
+    raw_data = response.get("data", [])
+    if isinstance(raw_data, list):
+        for entry in raw_data:
+            if isinstance(entry, dict):
+                items.append(_parse_attachment(as_dict(entry), user_names))
+    return make_page(items, response, page_number, page_size)
 
 
 async def _fetch_attachment_content(  # noqa: PLR0913
@@ -256,7 +292,7 @@ async def list_document_attachments(  # noqa: PLR0913
             page_number=page_number,
         )
 
-    return parse_attachments_page(response, page_number, page_size)
+    return _parse_attachments_page(response, page_number, page_size)
 
 
 @mcp.tool(
@@ -342,7 +378,7 @@ async def list_work_item_attachments(
             page_number=page_number,
         )
 
-    return parse_attachments_page(response, page_number, page_size)
+    return _parse_attachments_page(response, page_number, page_size)
 
 
 @mcp.tool(

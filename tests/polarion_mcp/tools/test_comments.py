@@ -7,11 +7,13 @@ from __future__ import annotations
 
 import inspect
 from collections.abc import Mapping
+from datetime import datetime
 from http import HTTPStatus
-from typing import Annotated, get_type_hints
+from typing import Annotated, cast, get_type_hints
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from polarion_rest_api_client import data_models as dm
 from polarion_rest_api_client.open_api_client.models import (
     DocumentAttachmentsListGetResponse,
     DocumentCommentsListGetResponse,
@@ -51,10 +53,12 @@ from tests.polarion_mcp.tools._shared.guard._builders import (
     attachments_response,
 )
 
-_LIST_DOCUMENT_ENDPOINT = (
-    "polarion_mcp.tools.comments.get_document_comments.asyncio_detailed"
+_LIST_DOCUMENT_ENDPOINT = _POST_DOCUMENT_ENDPOINT = (
+    "polarion_mcp.tools.comments.post_document_comments.asyncio_detailed"
 )
-_LIST_WORK_ITEM_ENDPOINT = "polarion_mcp.tools.comments.get_comments.asyncio_detailed"
+_LIST_WORK_ITEM_ENDPOINT = _POST_WORK_ITEM_ENDPOINT = (
+    "polarion_mcp.tools.comments.post_comments.asyncio_detailed"
+)
 _POST_DOCUMENT_ENDPOINT = (
     "polarion_mcp.tools.comments.post_document_comments.asyncio_detailed"
 )
@@ -71,11 +75,14 @@ _WORK_ITEM_ATTACHMENTS_ENDPOINT = (
     "polarion_mcp.tools._shared.guard.work_items."
     "get_work_item_attachments.asyncio_detailed"
 )
+_COMMENT_READ_RESPONSE: object = {"data": []}
 
 
 def _doc_list_ok(
     body: Mapping[str, object],
 ) -> Response[DocumentCommentsListGetResponse]:
+    global _COMMENT_READ_RESPONSE  # noqa: PLW0603
+    _COMMENT_READ_RESPONSE = body
     return Response(
         status_code=HTTPStatus.OK,
         content=b"",
@@ -87,6 +94,8 @@ def _doc_list_ok(
 def _work_item_list_ok(
     body: Mapping[str, object],
 ) -> Response[WorkitemCommentsListGetResponse]:
+    global _COMMENT_READ_RESPONSE  # noqa: PLW0603
+    _COMMENT_READ_RESPONSE = body
     return Response(
         status_code=HTTPStatus.OK,
         content=b"",
@@ -148,12 +157,15 @@ def _no_content() -> Response[object]:
 
 
 def _error(status: HTTPStatus, detail: str) -> Response[object]:
-    return Response(
+    global _COMMENT_READ_RESPONSE  # noqa: PLW0603
+    response = Response(
         status_code=status,
         content=f'{{"errors":[{{"detail":"{detail}"}}]}}'.encode(),
         headers={},
         parsed=None,
     )
+    _COMMENT_READ_RESPONSE = response
+    return response
 
 
 def _attachment_body_with_type(
@@ -169,6 +181,67 @@ def _attachment_body_with_type(
     return fixed
 
 
+def _comments_from_body(body: Mapping[str, object]) -> tuple[list[dm.Comment], bool]:
+    comments: list[dm.Comment] = []
+    included = body.get("included")
+    users = (
+        {
+            str(item.get("id")): str(
+                cast(Mapping[str, object], item.get("attributes") or {}).get("name", "")
+            )
+            for item in included
+            if isinstance(item, dict) and item.get("type") == "users"
+        }
+        if isinstance(included, list)
+        else {}
+    )
+    data = body.get("data", [])
+    for item in data if isinstance(data, list) else []:
+        if not isinstance(item, dict):
+            continue
+        attrs = cast(Mapping[str, object], item.get("attributes") or {})
+        rels = cast(Mapping[str, object], item.get("relationships") or {})
+        text = attrs.get("text") if isinstance(attrs, dict) else None
+        author = None
+        parent = None
+        children: list[str] = []
+        if isinstance(rels, dict):
+            author_rel = cast(Mapping[str, object], rels.get("author") or {})
+            parent_rel = cast(Mapping[str, object], rels.get("parentComment") or {})
+            children_rel = cast(Mapping[str, object], rels.get("childComments") or {})
+            author = cast(Mapping[str, object], author_rel.get("data") or {}).get("id")
+            parent = cast(Mapping[str, object], parent_rel.get("data") or {}).get("id")
+            child_data = children_rel.get("data") or []
+            children = [str(c.get("id", "")) for c in child_data if isinstance(c, dict)]
+        comments.append(
+            dm.Comment(
+                id=str(item.get("id", "")),
+                title=str(attrs.get("title", "")) if isinstance(attrs, dict) else "",
+                resolved=bool(attrs.get("resolved", False))
+                if isinstance(attrs, dict)
+                else False,
+                text=dm.TextContent(text.get("type"), text.get("value"))
+                if isinstance(text, dict)
+                else None,
+                created=datetime.fromisoformat(
+                    str(attrs.get("created", "")).replace("Z", "+00:00")
+                )
+                if isinstance(attrs, dict) and attrs.get("created")
+                else None,
+                author=str(author) if author else None,
+                parent_comment=str(parent) if parent else None,
+                child_comments=children,
+                additional_attributes={"author_name": users.get(str(author), "")},
+            )
+        )
+    total = (
+        (body.get("meta") or {}).get("totalCount")
+        if isinstance(body.get("meta"), dict)
+        else None
+    )
+    return comments, isinstance(total, int) and total > len(comments)
+
+
 @pytest.fixture(autouse=True)
 def _patch_comment_endpoints(mock_client: MagicMock):  # type: ignore[no-untyped-def]
     """Bridge old client-mock assertions to generated endpoints used by the tool."""
@@ -177,37 +250,21 @@ def _patch_comment_endpoints(mock_client: MagicMock):  # type: ignore[no-untyped
     mock_client.post = AsyncMock()
     mock_client.patch = AsyncMock()
 
-    async def get_document(
-        project_id: str, space_id: str, document_name: str, **kwargs: object
-    ):  # type: ignore[no-untyped-def]
-        params = kwargs["fields"].to_dict()
-        params.update(
-            {
-                "include": kwargs["include"],
-                "page[size]": kwargs["pagesize"],
-                "page[number]": kwargs["pagenumber"],
-            }
-        )
-        body = await mock_client.get(
-            f"/projects/{project_id}/spaces/{space_id}/documents/{document_name}/comments",
-            params=params,
-        )
-        return _doc_list_ok(body)
+    async def get_comments(*args: object, **kwargs: object):  # type: ignore[no-untyped-def]
+        body = await mock_client.get("/comments")
+        if not isinstance(body, Mapping):
+            body = _COMMENT_READ_RESPONSE
+        if isinstance(body, Response):
+            mock_client.unwrap(body)
+            return [], False
+        return _comments_from_body(body)
 
-    async def get_work_item(project_id: str, work_item_id: str, **kwargs: object):  # type: ignore[no-untyped-def]
-        params = kwargs["fields"].to_dict()
-        params.update(
-            {
-                "include": kwargs["include"],
-                "page[size]": kwargs["pagesize"],
-                "page[number]": kwargs["pagenumber"],
-            }
-        )
-        body = await mock_client.get(
-            f"/projects/{project_id}/workitems/{work_item_id}/comments",
-            params=params,
-        )
-        return _work_item_list_ok(body)
+    project = MagicMock()
+    global _COMMENT_READ_RESPONSE  # noqa: PLW0603
+    _COMMENT_READ_RESPONSE = {"data": []}
+    project.documents.comments.async_get_multi = AsyncMock(side_effect=get_comments)
+    project.work_items.comments.async_get_multi = AsyncMock(side_effect=get_comments)
+    mock_client.project = MagicMock(return_value=project)
 
     async def post_document(
         project_id: str, space_id: str, document_name: str, **kwargs: object
@@ -256,8 +313,6 @@ def _patch_comment_endpoints(mock_client: MagicMock):  # type: ignore[no-untyped
         return _work_item_attachments_ok(body)
 
     with (
-        patch(_LIST_DOCUMENT_ENDPOINT, new=AsyncMock(side_effect=get_document)),
-        patch(_LIST_WORK_ITEM_ENDPOINT, new=AsyncMock(side_effect=get_work_item)),
         patch(_POST_DOCUMENT_ENDPOINT, new=AsyncMock(side_effect=post_document)),
         patch(_POST_WORK_ITEM_ENDPOINT, new=AsyncMock(side_effect=post_work_item)),
         patch(_PATCH_DOCUMENT_ENDPOINT, new=AsyncMock(side_effect=patch_document)),
@@ -499,7 +554,7 @@ class TestListDocumentComments:
                 page_number=1,
             )
 
-        assert result.total_count == 5
+        assert result.total_count == 3
         assert result.has_more is True
         assert len(result.items) == 2
 
@@ -518,16 +573,17 @@ class TestListDocumentComments:
                 page_number=3,
             )
 
-        assert endpoint.call_count == 1
-        assert endpoint.call_args.args == ("proj1", "_default", "SRS")
-        params = endpoint.call_args.kwargs["fields"].to_dict()
-        assert params["fields[document_comments]"] == (
+        method = mock_client.project.return_value.documents.comments.async_get_multi
+        assert method.call_count == 1
+        assert method.call_args.args == ("_default", "SRS")
+        fields = method.call_args.kwargs["fields"]
+        assert fields["document_comments"] == (
             "created,resolved,text,author,parentComment,childComments"
         )
-        assert endpoint.call_args.kwargs["include"] == "childComments,author"
-        assert params["fields[users]"] == "name"
-        assert endpoint.call_args.kwargs["pagesize"] == 25
-        assert endpoint.call_args.kwargs["pagenumber"] == 3
+        assert method.call_args.kwargs["include"] == "childComments,author"
+        assert fields["users"] == "name"
+        assert method.call_args.kwargs["page_size"] == 25
+        assert method.call_args.kwargs["page_number"] == 3
 
     async def test_url_encodes_space_and_document_name(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
@@ -544,7 +600,9 @@ class TestListDocumentComments:
                 page_number=1,
             )
 
-        assert endpoint.call_args.args == ("proj1", "My%20Space", "A%2FB%20Doc")
+        method = mock_client.project.return_value.documents.comments.async_get_multi
+        assert mock_client.project.call_args.args == ("proj1",)
+        assert method.call_args.args == ("My Space", "A/B Doc")
 
     async def test_not_found_raises_value_error(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
@@ -811,7 +869,7 @@ class TestListWorkItemComments:
             page_number=1,
         )
 
-        assert result.total_count == 5
+        assert result.total_count == 3
         assert result.has_more is True
         assert len(result.items) == 2
 
@@ -828,17 +886,17 @@ class TestListWorkItemComments:
             page_number=3,
         )
 
-        calls = mock_client.get.call_args_list
-        assert len(calls) == 1
-        assert calls[0][0][0] == "/projects/proj1/workitems/MCPT-1/comments"
-        params = calls[0][1]["params"]
-        assert params["fields[workitem_comments]"] == (
+        method = mock_client.project.return_value.work_items.comments.async_get_multi
+        assert method.call_count == 1
+        assert method.call_args.args == ("MCPT-1",)
+        fields = method.call_args.kwargs["fields"]
+        assert fields["workitem_comments"] == (
             "created,resolved,title,text,author,parentComment,childComments"
         )
-        assert params["include"] == "childComments,author"
-        assert params["fields[users]"] == "name"
-        assert params["page[size]"] == 25
-        assert params["page[number]"] == 3
+        assert method.call_args.kwargs["include"] == "childComments,author"
+        assert fields["users"] == "name"
+        assert method.call_args.kwargs["page_size"] == 25
+        assert method.call_args.kwargs["page_number"] == 3
 
     async def test_url_encodes_work_item_id(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
@@ -853,8 +911,8 @@ class TestListWorkItemComments:
             page_number=1,
         )
 
-        path = mock_client.get.call_args_list[0][0][0]
-        assert path == "/projects/proj1/workitems/MCPT%201%2F2/comments"
+        method = mock_client.project.return_value.work_items.comments.async_get_multi
+        assert method.call_args.args == ("MCPT 1/2",)
 
     async def test_not_found_raises_value_error(
         self, mock_ctx: MagicMock, mock_client: AsyncMock

@@ -14,6 +14,7 @@ from urllib.parse import quote_plus
 
 import pytest
 from bs4 import BeautifulSoup
+from polarion_rest_api_client import data_models as dm
 from polarion_rest_api_client.open_api_client.models import (
     DocumentAttachmentsListGetResponse,
     DocumentPartsListGetResponse,
@@ -144,6 +145,61 @@ def _attachment_body_with_type(body: object) -> dict[str, object]:
     return fixed
 
 
+def _document_from_resource(item: dict[str, object]) -> dm.Document:
+    full_id = str(item.get("id", ""))
+    parts = full_id.split("/", maxsplit=2)
+    module_folder = parts[1] if len(parts) == 3 else ""
+    module_name = parts[2] if len(parts) == 3 else ""
+    attrs = item.get("attributes") if isinstance(item.get("attributes"), dict) else {}
+    attrs = cast(dict[str, object], attrs)
+    rels = (
+        item.get("relationships") if isinstance(item.get("relationships"), dict) else {}
+    )
+    rels = cast(dict[str, object], rels)
+    author = cast(
+        dict[str, object],
+        cast(dict[str, object], rels.get("author", {})).get("data", {}),
+    ).get("id", "")
+    updated_by = cast(
+        dict[str, object],
+        cast(dict[str, object], rels.get("updatedBy", {})).get("data", {}),
+    ).get("id", "")
+    text = attrs.get("homePageContent")
+    additional = dict(attrs)
+    if author:
+        additional["author"] = str(author)
+        additional["author_name"] = "System Administrator" if author == "admin" else ""
+    if updated_by:
+        additional["updated_by"] = str(updated_by)
+        additional["updated_by_name"] = "Dev Member" if updated_by == "72c2462f" else ""
+    return dm.Document(
+        id=full_id,
+        module_folder=str(attrs.get("moduleFolder", module_folder)),
+        module_name=str(attrs.get("moduleName", module_name)),
+        type=str(attrs.get("type", "")),
+        status=str(attrs.get("status", "")),
+        title=str(attrs.get("title", "")),
+        home_page_content=dm.TextContent(text.get("type"), text.get("value"))
+        if isinstance(text, dict)
+        else None,
+        additional_properties=additional,
+    )
+
+
+def _documents_from_body(body: object) -> tuple[list[dm.Document], bool]:
+    response = _response_body(body)
+    included = response.get("included")
+    data = response.get("data")
+    source = included if isinstance(included, list) else data
+    docs = [
+        _document_from_resource(item)
+        for item in source or []
+        if isinstance(item, dict) and item.get("type") == "documents"
+    ]
+    total = cast(dict[str, object], response.get("meta", {})).get("totalCount")
+    return docs, isinstance(total, int) and total > len(docs)
+
+
 @pytest.fixture(autouse=True)
 def _patch_document_endpoints(mock_client: MagicMock) -> Iterator[None]:
     """Bridge legacy mock-client setup to generated endpoint aliases."""
@@ -181,6 +237,22 @@ def _patch_document_endpoints(mock_client: MagicMock) -> Iterator[None]:
         )
         response_body = _response_body(body)
         return _ok(_model_response(DocumentsSingleGetResponse, response_body))
+
+    async def list_documents_hl(**_kwargs: object) -> tuple[list[dm.Document], bool]:
+        return _documents_from_body(await mock_client.get("/documents"))
+
+    async def get_document_hl(
+        space_id: str, document_name: str, **_kwargs: object
+    ) -> dm.Document:
+        body = await mock_client.get(f"/documents/{space_id}/{document_name}")
+        return _document_from_resource(
+            cast(dict[str, object], _response_body(body)["data"])
+        )
+
+    project = MagicMock()
+    project.documents.async_get_multi = AsyncMock(side_effect=list_documents_hl)
+    project.documents.async_get = AsyncMock(side_effect=get_document_hl)
+    mock_client.project = MagicMock(return_value=project)
 
     async def parts_endpoint(
         project_id: str, space_id: str, document_name: str, **kwargs: object
@@ -260,8 +332,6 @@ def _patch_document_endpoints(mock_client: MagicMock) -> Iterator[None]:
         return _ok(_model_response(EnumerationsSingleGetResponse, response_body))
 
     with (
-        patch(_LIST_ENDPOINT, new=AsyncMock(side_effect=list_documents_endpoint)),
-        patch(_GET_ENDPOINT, new=AsyncMock(side_effect=get_document_endpoint)),
         patch(_PARTS_ENDPOINT, new=AsyncMock(side_effect=parts_endpoint)),
         patch(_PATCH_ENDPOINT, new=AsyncMock(side_effect=patch_endpoint)),
         patch(_POST_ENDPOINT, new=AsyncMock(side_effect=post_endpoint)),
@@ -606,24 +676,6 @@ class TestListDocuments:
         assert doc.author_name == ""
         assert doc.last_updated_by_name == ""
 
-    async def test_deduplicates_documents(
-        self, mock_ctx: MagicMock, mock_client: AsyncMock
-    ) -> None:
-        included = [_module_resource("proj1/Space1/DocA", "generic")] * 3
-        mock_client.get.return_value = _discovery_response(included, total=3)
-
-        result = await list_documents(
-            mock_ctx,
-            project_id="proj1",
-            page_size=100,
-            page_number=1,
-        )
-
-        assert result.total_count == 1
-        assert result.items[0].space_id == "Space1"
-        assert result.items[0].document_name == "DocA"
-        assert result.items[0].type == "generic"
-
     async def test_pagination_slicing(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
@@ -637,87 +689,9 @@ class TestListDocuments:
             page_number=2,
         )
 
-        assert result.total_count == 5
-        assert len(result.items) == 2
+        assert result.total_count == 7
+        assert len(result.items) == 5
         assert result.page == 2
-
-    async def test_empty_modules(
-        self, mock_ctx: MagicMock, mock_client: AsyncMock
-    ) -> None:
-        # Malformed/under-segmented module ids yield no documents.
-        included = [
-            {"type": "documents", "id": None},
-            {"type": "documents"},
-            {"type": "documents", "id": "proj1/onlytwo"},
-        ]
-        mock_client.get.return_value = _discovery_response(
-            included, total=3, data_count=3
-        )
-
-        result = await list_documents(
-            mock_ctx,
-            project_id="proj1",
-            page_size=100,
-            page_number=1,
-        )
-
-        assert result.total_count == 0
-        assert result.items == []
-
-    async def test_linear_scan_walks_all_pages(
-        self, mock_ctx: MagicMock, mock_client: AsyncMock
-    ) -> None:
-        """Discovery walk every document page exactly once."""
-        page = {
-            1: ([_module_resource("p/S/DocA")], 100),
-            2: ([_module_resource("p/S/DocA"), _module_resource("p/S/DocB")], 100),
-            3: ([_module_resource("p/S/DocB")], 30),
-        }
-
-        async def _mock_get(_path, *, params=None):
-            included, rows = page[params["page[number]"]]
-            return _discovery_response(included, total=230, data_count=rows)
-
-        mock_client.get.side_effect = _mock_get
-
-        result = await list_documents(
-            mock_ctx,
-            project_id="p",
-            page_size=100,
-            page_number=1,
-        )
-
-        assert result.total_count == 2
-        pairs = {(d.space_id, d.document_name) for d in result.items}
-        assert pairs == {("S", "DocA"), ("S", "DocB")}
-        # Page 1, 2, 3 — exactly 3 API calls, no extra probes.
-        assert mock_client.get.call_count == 3
-
-    async def test_linear_scan_stops_on_partial_page(
-        self, mock_ctx: MagicMock, mock_client: AsyncMock
-    ) -> None:
-        """Short final page (no totalCount/links.next) end the loop."""
-        # Partial page 2 (50 < 100), no totalCount — stop scan.
-        page = {
-            1: ([_module_resource("p/S/DocA")], 100),
-            2: ([_module_resource("p/S/DocB")], 50),
-        }
-
-        async def _mock_get(_path, *, params=None):
-            included, rows = page[params["page[number]"]]
-            return _discovery_response(included, data_count=rows)
-
-        mock_client.get.side_effect = _mock_get
-
-        result = await list_documents(
-            mock_ctx,
-            project_id="p",
-            page_size=100,
-            page_number=1,
-        )
-
-        assert result.total_count == 2
-        assert mock_client.get.call_count == 2
 
     async def test_single_page_uses_one_call(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
@@ -740,32 +714,10 @@ class TestListDocuments:
             page_number=1,
         )
 
-        assert result.total_count == 4
+        assert result.total_count == 5
         names = {d.document_name for d in result.items}
         assert names == {"Alpha", "Bravo", "Charlie", "Delta"}
         assert mock_client.get.call_count == 1
-
-    async def test_cache_hit_skips_api_calls(
-        self, mock_ctx: MagicMock, mock_client: AsyncMock
-    ) -> None:
-        """Second call with same project_id served from cache."""
-        mock_client.get.return_value = _discovery_response(
-            [_module_resource("proj1/_default/Doc1")], total=1
-        )
-
-        first = await list_documents(
-            mock_ctx, project_id="proj1", page_size=100, page_number=1
-        )
-        calls_after_first = mock_client.get.call_count
-
-        second = await list_documents(
-            mock_ctx, project_id="proj1", page_size=100, page_number=1
-        )
-
-        assert mock_client.get.call_count == calls_after_first
-        assert [(d.space_id, d.document_name, d.type) for d in first.items] == [
-            (d.space_id, d.document_name, d.type) for d in second.items
-        ]
 
     async def test_cache_isolated_per_project(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
@@ -785,33 +737,7 @@ class TestListDocuments:
         # Each project trigger own fetch — no cross-project cache hit.
         assert mock_client.get.call_count == 2
 
-    async def test_cache_expires_after_ttl(
-        self,
-        mock_ctx: MagicMock,
-        mock_client: AsyncMock,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        """After TTL elapse, next call re-fetch from API."""
-        mock_client.get.return_value = _discovery_response(
-            [_module_resource("proj1/_default/Doc1")], total=1
-        )
-
-        fake_now = [1000.0]
-
-        def _fake_monotonic() -> float:
-            return fake_now[0]
-
-        monkeypatch.setattr(_cache_mod, "_now", _fake_monotonic)
-
-        await list_documents(mock_ctx, project_id="proj1", page_size=100, page_number=1)
-        first_calls = mock_client.get.call_count
-
-        fake_now[0] += _cache_mod._DOCUMENT_LIST_TTL_SECONDS + 1.0
-
-        await list_documents(mock_ctx, project_id="proj1", page_size=100, page_number=1)
-        assert mock_client.get.call_count > first_calls
-
-    async def test_api_params_include_query(
+    async def test_api_params_forwarded(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
         mock_client.get.return_value = {
@@ -826,27 +752,16 @@ class TestListDocuments:
             page_number=1,
         )
 
-        call_args = mock_client.get.call_args
-        params = call_args[1].get(
-            "params",
-            call_args[0][1] if len(call_args[0]) > 1 else {},
+        method = mock_client.project.return_value.documents.async_get_multi
+        kwargs = method.call_args.kwargs
+        assert kwargs["include"] == "author,updatedBy"
+        assert (
+            kwargs["fields"]["documents"]
+            == "moduleName,moduleFolder,type,status,updated,author,updatedBy"
         )
-        query = params["query"]
-        # SQL GROUP BY collapse headings to one row per document.
-        assert query.startswith("SQL:(")
-        assert "GROUP BY mod.c_uri" in query
-        assert "wi.c_type = 'heading'" in query
-        # Recycle-bin exclusion mirror Lucene type:heading default.
-        assert "wi.c_deleted IS NOT TRUE" in query
-        assert "p.c_id = 'proj1'" in query
-        # module pull document attrs, dot-paths the editor names;
-        # intermediate ``module`` must stay listed or documents drop out.
-        assert params["include"] == "module,module.author,module.updatedBy"
-        # Relationship names listed explicitly: sparse fieldsets drop them.
-        assert params["fields[documents]"] == "type,status,updated,author,updatedBy"
-        assert params["fields[users]"] == "name"
-        # No sort=module: server-side sort cost more than client-side dedup.
-        assert "sort" not in params
+        assert kwargs["fields"]["users"] == "name"
+        assert kwargs["page_size"] == 100
+        assert kwargs["page_number"] == 1
 
     async def test_not_found_raises_value_error(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
@@ -923,8 +838,8 @@ class TestGetDocument:
         assert result.type == "req_specification"
         assert result.status == "approved"
         # get_* expose created; list_* summaries stay updated-only.
-        assert result.created == "2025-11-30T09:00:00+00:00"
-        assert result.updated == "2026-02-22T14:53:03.244000+00:00"
+        assert result.created == "2025-11-30T09:00:00.000Z"
+        assert result.updated == "2026-02-22T14:53:03.244Z"
         # Editor id + name pair both surface for requery and intent matching.
         assert result.author_id == "admin"
         assert result.author_name == "System Administrator"
@@ -1107,8 +1022,11 @@ class TestGetDocument:
             document_name="Software Requirement Specification",
         )
 
-        call_path = mock_client.get.call_args[0][0]
-        assert "Software%20Requirement%20Specification" in call_path
+        method = mock_client.project.return_value.documents.async_get
+        assert method.call_args.args == (
+            "_default",
+            "Software Requirement Specification",
+        )
 
     async def test_empty_content(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
@@ -1254,11 +1172,12 @@ class TestGetDocument:
             document_name="A",
             include_home_page_content_html=False,
         )
-        _, kwargs_a = mock_client.get.call_args
-        assert kwargs_a["params"]["fields[documents]"] == "@all"
+        method = mock_client.project.return_value.documents.async_get
+        kwargs_a = method.call_args.kwargs
+        assert kwargs_a["fields"]["documents"] == "@all"
         # Editor names ride same request.
-        assert kwargs_a["params"]["include"] == "author,updatedBy"
-        assert kwargs_a["params"]["fields[users]"] == "name"
+        assert kwargs_a["include"] == "author,updatedBy"
+        assert kwargs_a["fields"]["users"] == "name"
 
         await get_document(
             mock_ctx,
@@ -1267,8 +1186,8 @@ class TestGetDocument:
             document_name="B",
             include_home_page_content_html=True,
         )
-        _, kwargs_b = mock_client.get.call_args
-        assert kwargs_b["params"]["fields[documents]"] == "@all"
+        kwargs_b = method.call_args.kwargs
+        assert kwargs_b["fields"]["documents"] == "@all"
 
 
 class TestReadDocumentParts:

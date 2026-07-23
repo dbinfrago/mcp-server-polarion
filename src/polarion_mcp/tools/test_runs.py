@@ -49,6 +49,7 @@ from polarion_mcp.tools._shared.guard import (
 from polarion_mcp.tools._shared.helpers import (
     encode_path_segment,
     ensure_unique_ids,
+    extract_created_short_ids,
     get_client,
     reraise_with_item_context,
     safe_str,
@@ -56,9 +57,6 @@ from polarion_mcp.tools._shared.helpers import (
 from polarion_mcp.tools._shared.pagination import (
     DEFAULT_PAGE_SIZE,
     make_page_from_flag,
-)
-from polarion_mcp.tools._shared.parse import (
-    extract_created_short_ids,
 )
 
 _LIST_TEST_RUN_FIELDS: Final[str] = (

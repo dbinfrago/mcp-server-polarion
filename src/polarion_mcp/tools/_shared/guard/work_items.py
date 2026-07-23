@@ -47,10 +47,10 @@ from polarion_mcp.tools._shared.guard.enums import (
 )
 from polarion_mcp.tools._shared.helpers import (
     encode_path_segment,
+    extract_short_id,
     format_option_list,
     safe_str,
 )
-from polarion_mcp.tools._shared.parse import extract_short_id
 from polarion_mcp.tools._shared.sql import one_item_per_custom_field_sql
 
 

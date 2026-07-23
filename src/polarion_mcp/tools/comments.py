@@ -7,16 +7,15 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Sequence
-from typing import cast
+from typing import Literal, cast
 
 from fastmcp import Context
+from polarion_rest_api_client import data_models as dm
 from polarion_rest_api_client.open_api_client.api.document_comments import (
-    get_document_comments,
     patch_document_comment,
     post_document_comments,
 )
 from polarion_rest_api_client.open_api_client.api.work_item_comments import (
-    get_comments,
     patch_comment,
     post_comments,
 )
@@ -28,6 +27,7 @@ from polarion_rest_api_client.open_api_client.models import (
 )
 from pydantic import Field
 
+from polarion_mcp.core.client import translate_library_errors
 from polarion_mcp.models import (
     Comment,
     CommentsCreateResult,
@@ -49,14 +49,15 @@ from polarion_mcp.tools._shared.guard import (
 )
 from polarion_mcp.tools._shared.helpers import (
     encode_path_segment,
-    get_client,
-)
-from polarion_mcp.tools._shared.pagination import DEFAULT_PAGE_SIZE
-from polarion_mcp.tools._shared.parse import (
     extract_created_short_ids,
-    parse_comments_page,
+    extract_short_id,
+    get_client,
+    safe_str,
 )
-from polarion_mcp.tools._shared.read import read_page
+from polarion_mcp.tools._shared.pagination import (
+    DEFAULT_PAGE_SIZE,
+    make_page_from_flag,
+)
 
 logger = logging.getLogger("polarion_mcp.tools.comments")
 
@@ -192,6 +193,34 @@ def _build_work_item_comment_update_payload(
     )
 
 
+def _comment_text(comment: dm.Comment) -> tuple[str, str]:
+    text = comment.text
+    if text is None:
+        return "", "text/html"
+    raw_format = safe_str(text.type)
+    return safe_str(
+        text.value
+    ), "text/plain" if raw_format == "text/plain" else "text/html"
+
+
+def _comment(comment: dm.Comment) -> Comment:
+    text, text_format = _comment_text(comment)
+    created = comment.created.isoformat() if comment.created is not None else ""
+    return Comment(
+        id=extract_short_id(safe_str(comment.id)),
+        created=created,
+        resolved=bool(comment.resolved),
+        title=safe_str(comment.title),
+        text=text,
+        text_format=cast(Literal["text/html", "text/plain"], text_format),
+        author_name=safe_str(comment.additional_attributes.get("author_name", "")),
+        parent_comment_id=extract_short_id(safe_str(comment.parent_comment)) or None,
+        child_comment_ids=[
+            extract_short_id(safe_str(c)) for c in comment.child_comments
+        ],
+    )
+
+
 @mcp.tool(
     tags={"read"},
     timeout=60.0,
@@ -212,31 +241,37 @@ async def list_document_comments(  # noqa: PLR0913
     rendering.
     """
     client = get_client(ctx)
-    with translate_polarion_errors(
-        action="access document comments",
-        not_found=(
-            f"Document '{space_id}/{document_name}' not found in project "
-            f"'{project_id}'. Use `list_documents` to discover valid IDs."
+    with (
+        translate_polarion_errors(
+            action="access document comments",
+            not_found=(
+                f"Document '{space_id}/{document_name}' not found in project "
+                f"'{project_id}'. Use `list_documents` to discover valid IDs."
+            ),
+            runtime_detail=f"list comments for '{space_id}/{document_name}'",
         ),
-        runtime_detail=f"list comments for '{space_id}/{document_name}'",
+        translate_library_errors(),
     ):
-        response = await read_page(
-            client,
-            get_document_comments.asyncio_detailed,
-            encode_path_segment(project_id),
-            encode_path_segment(space_id),
-            encode_path_segment(document_name),
+        comments, has_more = await client.project(
+            project_id
+        ).documents.comments.async_get_multi(
+            space_id,
+            document_name,
             fields={
-                "fields[document_comments]": DOCUMENT_COMMENT_LIST_FIELDS,
-                "fields[users]": "name",
+                "document_comments": DOCUMENT_COMMENT_LIST_FIELDS,
+                "users": "name",
             },
-            # To-many ``childComments.data`` inlined only when included.
             include="childComments,author",
             page_size=page_size,
             page_number=page_number,
         )
 
-    return parse_comments_page(response, page_number, page_size)
+    return make_page_from_flag(
+        [_comment(comment) for comment in comments],
+        has_more=has_more,
+        page_number=page_number,
+        page_size=page_size,
+    )
 
 
 @mcp.tool(
@@ -258,30 +293,36 @@ async def list_work_item_comments(
     rendering.
     """
     client = get_client(ctx)
-    with translate_polarion_errors(
-        action="access work item comments",
-        not_found=(
-            f"Work item '{work_item_id}' not found in project '{project_id}'. "
-            "Use `list_work_items` to discover valid IDs."
+    with (
+        translate_polarion_errors(
+            action="access work item comments",
+            not_found=(
+                f"Work item '{work_item_id}' not found in project '{project_id}'. "
+                "Use `list_work_items` to discover valid IDs."
+            ),
+            runtime_detail=f"list comments for '{work_item_id}'",
         ),
-        runtime_detail=f"list comments for '{work_item_id}'",
+        translate_library_errors(),
     ):
-        response = await read_page(
-            client,
-            get_comments.asyncio_detailed,
-            encode_path_segment(project_id),
-            encode_path_segment(work_item_id),
+        comments, has_more = await client.project(
+            project_id
+        ).work_items.comments.async_get_multi(
+            work_item_id,
             fields={
-                "fields[workitem_comments]": WORK_ITEM_COMMENT_LIST_FIELDS,
-                "fields[users]": "name",
+                "workitem_comments": WORK_ITEM_COMMENT_LIST_FIELDS,
+                "users": "name",
             },
-            # To-many ``childComments.data`` inlined only when included.
             include="childComments,author",
             page_size=page_size,
             page_number=page_number,
         )
 
-    return parse_comments_page(response, page_number, page_size)
+    return make_page_from_flag(
+        [_comment(comment) for comment in comments],
+        has_more=has_more,
+        page_number=page_number,
+        page_size=page_size,
+    )
 
 
 @mcp.tool(

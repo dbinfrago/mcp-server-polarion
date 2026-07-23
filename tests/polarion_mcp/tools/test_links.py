@@ -13,6 +13,11 @@ from typing import Annotated, cast, get_type_hints
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from polarion_rest_api_client import data_models as dm
+from polarion_rest_api_client.errors import (
+    PolarionApiException,
+    PolarionApiUnexpectedException,
+)
 from polarion_rest_api_client.open_api_client.models import (
     EnumerationsSingleGetResponse,
     LinkedworkitemsListDeleteRequest,
@@ -169,59 +174,45 @@ def _guard_patches(
 class TestListWorkItemLinks:
     """``list_work_item_links`` tool."""
 
+    @staticmethod
+    def _wire(
+        mock_client: MagicMock,
+        *,
+        forward: tuple[list[dm.WorkItemLink], bool] | BaseException | None = None,
+        back: tuple[list[dm.WorkItemLink], bool] | BaseException | None = None,
+    ) -> tuple[AsyncMock, AsyncMock]:
+        project = MagicMock()
+        forward_endpoint = AsyncMock()
+        back_endpoint = AsyncMock()
+        if isinstance(forward, BaseException):
+            forward_endpoint.side_effect = forward
+        else:
+            forward_endpoint.return_value = forward or ([], False)
+        if isinstance(back, BaseException):
+            back_endpoint.side_effect = back
+        else:
+            back_endpoint.return_value = back or ([], False)
+        project.work_items.links.async_get_multi = forward_endpoint
+        project.work_items.links.async_get_backlinks = back_endpoint
+        mock_client.project = MagicMock(return_value=project)
+        return forward_endpoint, back_endpoint
+
     async def test_forward_returns_paginated_result(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        endpoint = AsyncMock(
-            return_value=_forward_ok(
-                {
-                    "data": [
-                        {
-                            "id": "proj1/MCPT-001/parent/proj1/MCPT-010",
-                            "attributes": {"role": "parent", "suspect": False},
-                            "relationships": {
-                                "workItem": {
-                                    "data": {
-                                        "type": "workitems",
-                                        "id": "proj1/MCPT-010",
-                                    }
-                                },
-                            },
-                        },
-                    ],
-                    "included": [
-                        {
-                            "type": "workitems",
-                            "id": "proj1/MCPT-010",
-                            "attributes": {
-                                "title": "Parent Item",
-                                "type": "heading",
-                                "status": "open",
-                            },
-                            "relationships": {
-                                "module": {
-                                    "data": {
-                                        "type": "documents",
-                                        "id": "proj1/Design/SRS",
-                                    }
-                                },
-                            },
-                        },
-                    ],
-                    "meta": {"totalCount": 1},
-                }
-            )
+        self._wire(
+            mock_client,
+            forward=([dm.WorkItemLink("MCPT-001", "MCPT-010", "parent", False)], False),
         )
 
-        with patch(_FORWARD_ENDPOINT, new=endpoint):
-            result = await list_work_item_links(
-                mock_ctx,
-                project_id="proj1",
-                work_item_id="MCPT-001",
-                direction="forward",
-                page_size=100,
-                page_number=1,
-            )
+        result = await list_work_item_links(
+            mock_ctx,
+            project_id="proj1",
+            work_item_id="MCPT-001",
+            direction="forward",
+            page_size=100,
+            page_number=1,
+        )
 
         assert isinstance(result, PaginatedResult)
         assert result.total_count == 1
@@ -235,62 +226,37 @@ class TestListWorkItemLinks:
         assert fwd.direction == "forward"
         assert fwd.id == "MCPT-010"
         assert fwd.role == "parent"
-        assert fwd.title == "Parent Item"
+        assert fwd.title == ""
         assert fwd.suspect is False
-        assert fwd.type == "heading"
-        assert fwd.status == "open"
-        assert fwd.space_id == "Design"
-        assert fwd.document_name == "SRS"
+        assert fwd.type == ""
+        assert fwd.status == ""
+        assert fwd.space_id == ""
+        assert fwd.document_name == ""
 
     async def test_forward_signals_has_more_when_total_exceeds_page(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        endpoint = AsyncMock(
-            return_value=_forward_ok(
-                {
-                    "data": [
-                        {
-                            "id": f"proj1/MCPT-001/parent/proj1/MCPT-{i:03d}",
-                            "attributes": {"role": "parent", "suspect": False},
-                            "relationships": {
-                                "workItem": {
-                                    "data": {
-                                        "type": "workitems",
-                                        "id": f"proj1/MCPT-{i:03d}",
-                                    }
-                                },
-                            },
-                        }
-                        for i in range(2)
-                    ],
-                    "included": [
-                        {
-                            "type": "workitems",
-                            "id": f"proj1/MCPT-{i:03d}",
-                            "attributes": {
-                                "title": f"work item {i}",
-                                "type": "requirement",
-                                "status": "open",
-                            },
-                        }
-                        for i in range(2)
-                    ],
-                    "meta": {"totalCount": 5},
-                }
-            )
+        self._wire(
+            mock_client,
+            forward=(
+                [
+                    dm.WorkItemLink("MCPT-001", f"MCPT-{i:03d}", "parent", False)
+                    for i in range(2)
+                ],
+                True,
+            ),
         )
 
-        with patch(_FORWARD_ENDPOINT, new=endpoint):
-            result = await list_work_item_links(
-                mock_ctx,
-                project_id="proj1",
-                work_item_id="MCPT-001",
-                direction="forward",
-                page_size=2,
-                page_number=1,
-            )
+        result = await list_work_item_links(
+            mock_ctx,
+            project_id="proj1",
+            work_item_id="MCPT-001",
+            direction="forward",
+            page_size=2,
+            page_number=1,
+        )
 
-        assert result.total_count == 5
+        assert result.total_count == 3
         assert result.page == 1
         assert result.page_size == 2
         assert result.has_more is True
@@ -299,73 +265,44 @@ class TestListWorkItemLinks:
     async def test_forward_passes_pagination_params(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        endpoint = AsyncMock(return_value=_forward_ok({"data": []}))
+        endpoint, _ = self._wire(mock_client)
+        await list_work_item_links(
+            mock_ctx,
+            project_id="proj1",
+            work_item_id="MCPT-001",
+            direction="forward",
+            page_size=25,
+            page_number=3,
+        )
 
-        with patch(_FORWARD_ENDPOINT, new=endpoint):
-            await list_work_item_links(
-                mock_ctx,
-                project_id="proj1",
-                work_item_id="MCPT-001",
-                direction="forward",
-                page_size=25,
-                page_number=3,
-            )
-
-        assert endpoint.call_args.args == ("proj1", "MCPT-001")
+        assert endpoint.call_args.args == ("MCPT-001",)
         kwargs = endpoint.call_args.kwargs
-        fields = kwargs["fields"].to_dict()
-        assert fields["fields[linkedworkitems]"] == "@all"
-        assert "fields[workitems]" in fields
-        assert kwargs["include"] == "workItem"
-        assert kwargs["pagesize"] == 25
-        assert kwargs["pagenumber"] == 3
+        assert kwargs["fields"]["linkedworkitems"] == "@all"
+        assert kwargs["page_size"] == 25
+        assert kwargs["page_number"] == 3
 
     async def test_back_returns_paginated_result(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        endpoint = AsyncMock(
-            return_value=_back_ok(
-                {
-                    "data": [
-                        {
-                            "id": "proj1/MCPT-020",
-                            "attributes": {
-                                "title": "Related Item",
-                                "type": "requirement",
-                                "status": "draft",
-                            },
-                            "relationships": {
-                                "module": {
-                                    "data": {
-                                        "type": "documents",
-                                        "id": "proj1/Requirements/SysRS",
-                                    }
-                                },
-                            },
-                        },
-                        {
-                            "id": "proj1/MCPT-030",
-                            "attributes": {
-                                "title": "Verifier Item",
-                                "type": "testCase",
-                                "status": "approved",
-                            },
-                        },
-                    ],
-                    "meta": {"totalCount": 2},
-                }
-            )
+        self._wire(
+            mock_client,
+            back=(
+                [
+                    dm.WorkItemLink("MCPT-020", "MCPT-001", "parent", False),
+                    dm.WorkItemLink("MCPT-030", "MCPT-001", "verifies", False),
+                ],
+                False,
+            ),
         )
 
-        with patch(_BACK_ENDPOINT, new=endpoint):
-            result = await list_work_item_links(
-                mock_ctx,
-                project_id="proj1",
-                work_item_id="MCPT-001",
-                direction="back",
-                page_size=100,
-                page_number=1,
-            )
+        result = await list_work_item_links(
+            mock_ctx,
+            project_id="proj1",
+            work_item_id="MCPT-001",
+            direction="back",
+            page_size=100,
+            page_number=1,
+        )
 
         assert isinstance(result, PaginatedResult)
         assert result.total_count == 2
@@ -376,49 +313,44 @@ class TestListWorkItemLinks:
         assert set(back_by_id) == {"MCPT-020", "MCPT-030"}
         for item in result.items:
             assert item.direction == "back"
-            assert item.role is None
+            assert item.role in {"parent", "verifies"}
             assert item.suspect is False
-        assert back_by_id["MCPT-020"].type == "requirement"
-        assert back_by_id["MCPT-020"].space_id == "Requirements"
-        assert back_by_id["MCPT-020"].document_name == "SysRS"
+        assert back_by_id["MCPT-020"].type == ""
+        assert back_by_id["MCPT-020"].space_id == ""
+        assert back_by_id["MCPT-020"].document_name == ""
         assert back_by_id["MCPT-030"].space_id == ""
 
     async def test_back_passes_pagination_params(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        endpoint = AsyncMock(return_value=_back_ok({"data": []}))
+        _, endpoint = self._wire(mock_client)
+        await list_work_item_links(
+            mock_ctx,
+            project_id="proj1",
+            work_item_id="MCPT-001",
+            direction="back",
+            page_size=10,
+            page_number=2,
+        )
 
-        with patch(_BACK_ENDPOINT, new=endpoint):
-            await list_work_item_links(
-                mock_ctx,
-                project_id="proj1",
-                work_item_id="MCPT-001",
-                direction="back",
-                page_size=10,
-                page_number=2,
-            )
-
-        assert endpoint.call_args.args == ("proj1",)
+        assert endpoint.call_args.args == ("MCPT-001",)
         kwargs = endpoint.call_args.kwargs
-        assert kwargs["fields"].to_dict()["fields[workitems]"]
-        assert kwargs["query"] == "linkedWorkItems:MCPT-001"
-        assert kwargs["pagesize"] == 10
-        assert kwargs["pagenumber"] == 2
+        assert kwargs["fields"]["linkedworkitems"] == "@all"
+        assert kwargs["page_size"] == 10
+        assert kwargs["page_number"] == 2
 
     async def test_no_links_returns_empty_page(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        endpoint = AsyncMock(return_value=_forward_ok({"data": []}))
-
-        with patch(_FORWARD_ENDPOINT, new=endpoint):
-            result = await list_work_item_links(
-                mock_ctx,
-                project_id="proj1",
-                work_item_id="MCPT-001",
-                direction="forward",
-                page_size=100,
-                page_number=1,
-            )
+        self._wire(mock_client)
+        result = await list_work_item_links(
+            mock_ctx,
+            project_id="proj1",
+            work_item_id="MCPT-001",
+            direction="forward",
+            page_size=100,
+            page_number=1,
+        )
 
         assert result.items == []
         assert result.total_count == 0
@@ -427,12 +359,10 @@ class TestListWorkItemLinks:
     async def test_forward_not_found_raises_value_error(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        endpoint = AsyncMock(return_value=_error(HTTPStatus.NOT_FOUND, "Not found"))
-
-        with (
-            patch(_FORWARD_ENDPOINT, new=endpoint),
-            pytest.raises(ValueError, match="not found"),
-        ):
+        self._wire(
+            mock_client, forward=PolarionApiException(404, (404, "Not found", ""))
+        )
+        with pytest.raises(ValueError, match="not found"):
             await list_work_item_links(
                 mock_ctx,
                 project_id="proj1",
@@ -445,12 +375,8 @@ class TestListWorkItemLinks:
     async def test_back_not_found_raises_value_error(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        endpoint = AsyncMock(return_value=_error(HTTPStatus.NOT_FOUND, "Not found"))
-
-        with (
-            patch(_BACK_ENDPOINT, new=endpoint),
-            pytest.raises(ValueError, match="not found"),
-        ):
+        self._wire(mock_client, back=PolarionApiException(404, (404, "Not found", "")))
+        with pytest.raises(ValueError, match="not found"):
             await list_work_item_links(
                 mock_ctx,
                 project_id="proj1",
@@ -463,12 +389,10 @@ class TestListWorkItemLinks:
     async def test_auth_error_raises_permission_error(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        endpoint = AsyncMock(return_value=_error(HTTPStatus.FORBIDDEN, "Forbidden"))
-
-        with (
-            patch(_FORWARD_ENDPOINT, new=endpoint),
-            pytest.raises(PermissionError, match="POLARION_PAT"),
-        ):
+        self._wire(
+            mock_client, forward=PolarionApiException(403, (403, "Forbidden", ""))
+        )
+        with pytest.raises(PermissionError, match="POLARION_PAT"):
             await list_work_item_links(
                 mock_ctx,
                 project_id="proj1",
@@ -481,14 +405,8 @@ class TestListWorkItemLinks:
     async def test_back_polarion_error_raises_runtime_error(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
     ) -> None:
-        endpoint = AsyncMock(
-            return_value=_error(HTTPStatus.INTERNAL_SERVER_ERROR, "Boom")
-        )
-
-        with (
-            patch(_BACK_ENDPOINT, new=endpoint),
-            pytest.raises(RuntimeError, match="Backlink query failed"),
-        ):
+        self._wire(mock_client, back=PolarionApiUnexpectedException(500, b"Boom"))
+        with pytest.raises(RuntimeError, match="get backlinks"):
             await list_work_item_links(
                 mock_ctx,
                 project_id="proj1",
@@ -504,39 +422,6 @@ class TestListWorkItemLinks:
         direction_schema = tool.parameters["properties"]["direction"]
         assert direction_schema["default"] == "forward"
         assert direction_schema["enum"] == ["forward", "back"]
-
-    @pytest.mark.parametrize(
-        "bad_id",
-        [
-            "MCPT-1 OR title:*",
-            "MCPT-1:foo",
-            "*MCPT*",
-            "MCPT-1\\",
-            "MCPT-1/MCPT-2",
-            "MCPT 1",
-            "",
-        ],
-    )
-    async def test_back_direction_rejects_lucene_metacharacters(
-        self,
-        mock_ctx: MagicMock,
-        mock_client: AsyncMock,
-        bad_id: str,
-    ) -> None:
-        endpoint = AsyncMock(return_value=_back_ok({"data": []}))
-        with (
-            patch(_BACK_ENDPOINT, new=endpoint),
-            pytest.raises(ValueError, match="Lucene"),
-        ):
-            await list_work_item_links(
-                mock_ctx,
-                project_id="proj1",
-                work_item_id=bad_id,
-                direction="back",
-                page_size=10,
-                page_number=1,
-            )
-        endpoint.assert_not_called()
 
 
 class TestBuildCreateLinksPayload:

@@ -24,8 +24,11 @@ from polarion_mcp.tools._shared.guard._http import (
     GUARD_PAGE_SIZE,
     guarded_get,
 )
-from polarion_mcp.tools._shared.helpers import encode_path_segment, safe_str
-from polarion_mcp.tools._shared.parse import extract_short_id
+from polarion_mcp.tools._shared.helpers import (
+    encode_path_segment,
+    extract_short_id,
+    safe_str,
+)
 
 
 async def existing_target_ids(
