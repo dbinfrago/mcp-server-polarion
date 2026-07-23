@@ -202,7 +202,23 @@ class TestListWorkItemLinks:
     ) -> None:
         self._wire(
             mock_client,
-            forward=([dm.WorkItemLink("MCPT-001", "MCPT-010", "parent", False)], False),
+            forward=(
+                [
+                    dm.WorkItemLink(
+                        "MCPT-001",
+                        "MCPT-010",
+                        "parent",
+                        False,
+                        additional_attributes={
+                            "title": "Target item",
+                            "type": "requirement",
+                            "status": "open",
+                            "module": "proj1/Specs/SRS",
+                        },
+                    )
+                ],
+                False,
+            ),
         )
 
         result = await list_work_item_links(
@@ -226,12 +242,12 @@ class TestListWorkItemLinks:
         assert fwd.direction == "forward"
         assert fwd.id == "MCPT-010"
         assert fwd.role == "parent"
-        assert fwd.title == ""
+        assert fwd.title == "Target item"
         assert fwd.suspect is False
-        assert fwd.type == ""
-        assert fwd.status == ""
-        assert fwd.space_id == ""
-        assert fwd.document_name == ""
+        assert fwd.type == "requirement"
+        assert fwd.status == "open"
+        assert fwd.space_id == "Specs"
+        assert fwd.document_name == "SRS"
 
     async def test_forward_signals_has_more_when_total_exceeds_page(
         self, mock_ctx: MagicMock, mock_client: AsyncMock
@@ -278,6 +294,8 @@ class TestListWorkItemLinks:
         assert endpoint.call_args.args == ("MCPT-001",)
         kwargs = endpoint.call_args.kwargs
         assert kwargs["fields"]["linkedworkitems"] == "@all"
+        assert "workitems" in kwargs["fields"]
+        assert kwargs["include"] == "workItem"
         assert kwargs["page_size"] == 25
         assert kwargs["page_number"] == 3
 
@@ -288,7 +306,18 @@ class TestListWorkItemLinks:
             mock_client,
             back=(
                 [
-                    dm.WorkItemLink("MCPT-020", "MCPT-001", "parent", False),
+                    dm.WorkItemLink(
+                        "MCPT-020",
+                        "MCPT-001",
+                        "parent",
+                        False,
+                        additional_attributes={
+                            "title": "Source item",
+                            "type": "defect",
+                            "status": "closed",
+                            "module": "proj1/Backlog/Bugs",
+                        },
+                    ),
                     dm.WorkItemLink("MCPT-030", "MCPT-001", "verifies", False),
                 ],
                 False,
@@ -315,9 +344,11 @@ class TestListWorkItemLinks:
             assert item.direction == "back"
             assert item.role in {"parent", "verifies"}
             assert item.suspect is False
-        assert back_by_id["MCPT-020"].type == ""
-        assert back_by_id["MCPT-020"].space_id == ""
-        assert back_by_id["MCPT-020"].document_name == ""
+        assert back_by_id["MCPT-020"].title == "Source item"
+        assert back_by_id["MCPT-020"].type == "defect"
+        assert back_by_id["MCPT-020"].status == "closed"
+        assert back_by_id["MCPT-020"].space_id == "Backlog"
+        assert back_by_id["MCPT-020"].document_name == "Bugs"
         assert back_by_id["MCPT-030"].space_id == ""
 
     async def test_back_passes_pagination_params(
@@ -336,6 +367,8 @@ class TestListWorkItemLinks:
         assert endpoint.call_args.args == ("MCPT-001",)
         kwargs = endpoint.call_args.kwargs
         assert kwargs["fields"]["linkedworkitems"] == "@all"
+        assert "workitems" in kwargs["fields"]
+        assert kwargs["include"] == "workItem"
         assert kwargs["page_size"] == 10
         assert kwargs["page_number"] == 2
 

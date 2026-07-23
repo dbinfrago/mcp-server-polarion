@@ -20,6 +20,7 @@ from polarion_rest_api_client.open_api_client.api.document_attachments import (
     post_document_item_attachments,
 )
 from polarion_rest_api_client.open_api_client.api.test_record_attachments import (
+    get_test_record_attachments,
     post_test_record_attachments,
 )
 from polarion_rest_api_client.open_api_client.api.work_item_attachments import (
@@ -414,6 +415,108 @@ async def get_work_item_attachment_content(
         list_tool="list_work_item_attachments",
         not_found_location=(f"on work item '{work_item_id}' (project '{project_id}')"),
         resource_noun="work item",
+    )
+
+
+@mcp.tool(
+    tags={"read"},
+    timeout=60.0,
+    annotations={"readOnlyHint": True},
+)
+async def list_test_record_attachments(  # noqa: PLR0913
+    ctx: Context,
+    project_id: str = Field(description="Polarion project ID."),
+    test_run_id: str = Field(description="Test run ID."),
+    test_case_id: str = Field(
+        description=(
+            "Full test case work item ID 'project/WI-id' from list_test_records."
+        )
+    ),
+    iteration: int = Field(default=0, ge=0, description="Record iteration number."),
+    page_size: int = Field(default=DEFAULT_PAGE_SIZE, ge=1, le=100),
+    page_number: int = Field(default=1, ge=1),
+) -> PaginatedResult[Attachment]:
+    """List a test record's attachments as a paginated page.
+
+    Test record attachments only -- use list_document_attachments or
+    list_work_item_attachments for sibling resources. Coordinates match
+    get_test_record. Use list_test_records to discover valid test_case_id and
+    iteration values before listing attachments.
+    """
+    tc_project, tc_id = split_test_case_id(test_case_id)
+    client = get_client(ctx)
+    with translate_polarion_errors(
+        action="access test record attachments",
+        not_found=(
+            f"Test record for case '{test_case_id}' iteration {iteration} not "
+            f"found in test run '{test_run_id}' (project '{project_id}'). "
+            "Use `list_test_records` to discover valid coordinates."
+        ),
+        runtime_detail=f"list attachments for test record '{test_case_id}'",
+    ):
+        response = await read_page(
+            client,
+            get_test_record_attachments.asyncio_detailed,
+            encode_path_segment(project_id),
+            encode_path_segment(test_run_id),
+            encode_path_segment(tc_project),
+            encode_path_segment(tc_id),
+            encode_path_segment(str(iteration)),
+            fields={
+                "fields[testrecord_attachments]": ATTACHMENT_LIST_FIELDS,
+                "fields[users]": "name",
+            },
+            include="author",
+            page_size=page_size,
+            page_number=page_number,
+        )
+
+    return _parse_attachments_page(response, page_number, page_size)
+
+
+@mcp.tool(
+    tags={"read"},
+    timeout=60.0,
+    annotations={"readOnlyHint": True},
+)
+async def get_test_record_attachment_content(  # noqa: PLR0913
+    ctx: Context,
+    project_id: str = Field(description="Polarion project ID."),
+    test_run_id: str = Field(description="Test run ID."),
+    test_case_id: str = Field(
+        description=(
+            "Full test case work item ID 'project/WI-id' from list_test_records."
+        )
+    ),
+    attachment_id: str = Field(
+        description="Attachment id from list_test_record_attachments."
+    ),
+    iteration: int = Field(default=0, ge=0, description="Record iteration number."),
+) -> Image | str:
+    """Fetch a test record attachment's content for viewing.
+
+    PNG, JPEG, GIF, and WebP return as a viewable image; SVG returns its
+    source markup as text. Any other extension is rejected before any
+    request. Use list_test_record_attachments to discover attachment ids.
+    """
+    tc_project, tc_id = split_test_case_id(test_case_id)
+    return await _fetch_attachment_content(
+        ctx,
+        path=(
+            f"/projects/{encode_path_segment(project_id)}"
+            f"/testruns/{encode_path_segment(test_run_id)}"
+            f"/testrecords/{encode_path_segment(tc_project)}"
+            f"/{encode_path_segment(tc_id)}"
+            f"/{encode_path_segment(str(iteration))}"
+            f"/attachments/{encode_path_segment(attachment_id)}/content"
+        ),
+        attachment_id=attachment_id,
+        list_tool="list_test_record_attachments",
+        not_found_location=(
+            f"on test record for case '{test_case_id}' iteration {iteration} "
+            f"(test run '{test_run_id}', project '{project_id}')"
+        ),
+        resource_noun="test record",
     )
 
 
@@ -892,7 +995,7 @@ async def create_test_record_attachments(  # noqa: PLR0913
     attachment_ids = extract_created_short_ids(
         response,
         expected_count=len(attachments),
-        list_tool="list_test_records",
+        list_tool="list_test_record_attachments",
     )
 
     return AttachmentsCreateResult(

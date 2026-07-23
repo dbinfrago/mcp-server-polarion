@@ -29,7 +29,7 @@ A [Model Context Protocol (MCP)](https://modelcontextprotocol.io) server for **P
 
 ## Features
 
-- **44 tools** covering read and write across documents, work items, test runs, traceability links, comments, and attachments.
+- **46 tools** covering read and write across documents, work items, test runs, traceability links, comments, and attachments.
 - **Read** — render documents as Markdown, search with Lucene or SQL, walk incoming/outgoing links, resolve enum options.
 - **Write** — create and update work items, documents, and test runs, manage links, reorganize document structure, post comments.
 - **Safe writes** — every write tool supports `dry_run`, and pre-write guards validate fields, enum values, and link targets before hitting Polarion.
@@ -63,6 +63,8 @@ Other clients (VS Code, Claude Desktop, Cursor) — see [Client Configuration](#
 | `get_test_run` | Get test run details, optionally with the raw HTML report body |
 | `list_test_records` | List a test run's execution records, one per test case iteration |
 | `get_test_record` | Get one test record's execution comment and test-case revision |
+| `list_test_record_attachments` | List one test record's attachments with file name, size, and author |
+| `get_test_record_attachment_content` | Fetch a test record image attachment for viewing (bitmap as image, SVG as text) |
 | `get_sql_query_recipes` | Fetch copy-paste SQL recipes for advanced queries |
 | `get_html_recipes` | Fetch copy-paste Polarion HTML templates for raw-HTML body edits |
 | `get_document` | Get document metadata, optionally with the raw body HTML |
@@ -296,6 +298,20 @@ claude mcp add mcp-server-polarion \
 ```
 
 </details>
+
+## Syncing with upstream (devemberx)
+
+This fork shares history with `devemberx/mcp-server-polarion`, but the client layer differs. Keep upstream syncs explicit:
+
+```bash
+git remote add upstream https://github.com/devemberx/mcp-server-polarion.git
+git fetch upstream main
+git log --oneline 40b7eb9..upstream/main
+```
+
+Use `40b7eb9` (`feat(guard): block ghost refs in comment bodies (#228)`) as the known migration merge base unless a newer sync commit supersedes it. Cherry-pick by domain, with rename detection enabled, and re-express upstream raw-client or `parse.py` changes against `polarion-rest-api-client` high-level or generated endpoints. If the client lacks a needed capability, add it on `polarion-rest-api-client@mcp-support-fixes`, then update `uv.lock` here.
+
+Do not import upstream's custom Polarion client or recreate `parse.py`. Do not add deletion tools or deletion wrappers. Skip upstream version-bump commits when this fork's dynamic `setuptools_scm` versioning already covers releases. After each batch run `uvx prek run -a` and `uv run --no-sync pytest`.
 
 ## Contributing
 

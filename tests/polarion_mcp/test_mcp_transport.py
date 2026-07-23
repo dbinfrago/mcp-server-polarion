@@ -39,6 +39,8 @@ _READ_TOOL_NAMES: frozenset[str] = frozenset(
         "list_test_runs",
         "list_test_records",
         "get_test_record",
+        "list_test_record_attachments",
+        "get_test_record_attachment_content",
         "get_test_run",
         "get_sql_query_recipes",
         "get_html_recipes",

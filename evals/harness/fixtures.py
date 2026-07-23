@@ -85,6 +85,17 @@ TEST_RUN_ID_3 = "Fake-TR-003"
 # Template blueprint; create_test_runs resolve it via template guard.
 TEST_RUN_TEMPLATE_ID = "Fake-TR-Template"
 
+# Test record attachments on TEST_RUN_ID / TESTCASE_ID iteration 0.
+RECORD_ATTACHMENT_ID = f"{TESTCASE_ID}_fake-log.txt"
+RECORD_IMAGE_ATTACHMENT_ID = f"{TESTCASE_ID}_fake-screenshot.png"
+
+# 1x1 blue PNG, served verbatim for RECORD_IMAGE_ATTACHMENT_ID.
+RECORD_IMAGE_ATTACHMENT_CONTENT = (
+    b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
+    b"\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc``\xf8\x0f\x00"
+    b"\x03\x01\x01\x00\x18\xdd\x8d\xb0\x00\x00\x00\x00IEND\xaeB`\x82"
+)
+
 TS = "2026-01-01T00:00:00.000Z"
 
 
@@ -145,14 +156,15 @@ class TestRun:
     is_template: bool = False
     # TESTCASE_ID re-executions -- one record per iteration 0..n-1.
     iterations: int = 1
+    record_attachments: list[Attachment] = field(default_factory=list)
 
 
 @dataclass
 class Attachment:
-    """Document or work-item attachment. ``attachment_id`` carry server-
-    assigned numeric prefix; doc body token ``attachment:{id}``, work item
-    body token ``workitemimg:{id}``. Polarion serve no mime type and no
-    created timestamp here.
+    """Document, work-item, or test-record attachment. ``attachment_id`` carry
+    server-assigned shape; doc body token ``attachment:{id}``, work item body
+    token ``workitemimg:{id}``. Polarion serve no mime type and no created
+    timestamp here.
     """
 
     attachment_id: str
@@ -265,6 +277,14 @@ SEEDS = Seeds(
             type="manual",
             status="open",
             finished_on=TS,
+            record_attachments=[
+                Attachment(RECORD_ATTACHMENT_ID, "fake-log", 256),
+                Attachment(
+                    RECORD_IMAGE_ATTACHMENT_ID,
+                    "fake-screenshot",
+                    len(RECORD_IMAGE_ATTACHMENT_CONTENT),
+                ),
+            ],
         ),
         # 3 iterations feed EFF-BULK-UPDATE-RECORDS (one bulk PATCH, 3 items).
         TEST_RUN_ID_2: TestRun(TEST_RUN_ID_2, "Fake Smoke Run", iterations=3),

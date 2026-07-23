@@ -38,6 +38,7 @@ from polarion_mcp.server import mcp
 from polarion_mcp.tools._shared.errors import translate_polarion_errors
 from polarion_mcp.tools._shared.fields import (
     MAX_BULK_ITEMS,
+    WORK_ITEM_LIST_FIELDS,
 )
 from polarion_mcp.tools._shared.guard import (
     guard_work_item_link_roles,
@@ -49,6 +50,7 @@ from polarion_mcp.tools._shared.helpers import (
     extract_created_full_ids,
     get_client,
     safe_str,
+    split_module_id,
 )
 from polarion_mcp.tools._shared.pagination import (
     DEFAULT_PAGE_SIZE,
@@ -164,16 +166,18 @@ def _work_item_link(
         if direction == "back"
         else link.secondary_work_item_id
     )
+    attrs = link.additional_attributes
+    space_id, document_name = split_module_id(safe_str(attrs.get("module", "")))
     return WorkItemLink(
         id=safe_str(work_item_id),
-        title="",
+        title=safe_str(attrs.get("title", "")),
         role=safe_str(link.role) or None,
         direction=direction,
         suspect=bool(link.suspect),
-        type="",
-        status="",
-        space_id="",
-        document_name="",
+        type=safe_str(attrs.get("type", "")),
+        status=safe_str(attrs.get("status", "")),
+        space_id=space_id,
+        document_name=document_name,
     )
 
 
@@ -202,7 +206,11 @@ async def _get_forward_link_page(
             project_id
         ).work_items.links.async_get_multi(
             work_item_id,
-            fields={"linkedworkitems": "@all"},
+            fields={
+                "linkedworkitems": "@all",
+                "workitems": WORK_ITEM_LIST_FIELDS,
+            },
+            include="workItem",
             page_size=page_size,
             page_number=page_number,
         )
@@ -240,7 +248,11 @@ async def _get_back_link_page(
             project_id
         ).work_items.links.async_get_backlinks(
             work_item_id,
-            fields={"linkedworkitems": "@all"},
+            fields={
+                "linkedworkitems": "@all",
+                "workitems": WORK_ITEM_LIST_FIELDS,
+            },
+            include="workItem",
             page_size=page_size,
             page_number=page_number,
         )
